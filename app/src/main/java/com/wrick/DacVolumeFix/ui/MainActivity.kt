@@ -153,6 +153,12 @@ class MainActivity : ComponentActivity() {
                     val isAutoApplyEnabled by viewModel.isAutoApplyEnabled.collectAsStateWithLifecycle()
                     val liveVolumeDb by viewModel.liveVolumeDb.collectAsStateWithLifecycle()
 
+                    androidx.compose.runtime.LaunchedEffect(intent) {
+                        if (intent?.getStringExtra("extra_navigate_to") == "diagnostics") {
+                            navController.navigate("diagnostics")
+                        }
+                    }
+
                     NavHost(
                         navController = navController,
                         startDestination = "main"
@@ -243,7 +249,34 @@ class MainActivity : ComponentActivity() {
                         ) {
                             val onNavigateBack = remember { { navController.popBackStack(); Unit } }
                             InfoScreen(
-                                onNavigateBack = onNavigateBack
+                                onNavigateBack = onNavigateBack,
+                                onOpenDiagnostics = { navController.navigate("diagnostics") }
+                            )
+                        }
+
+                        composable(
+                            route = "diagnostics",
+                            enterTransition = {
+                                slideIntoContainer(
+                                    AnimatedContentTransitionScope.SlideDirection.Left,
+                                    animationSpec = tween(
+                                        durationMillis = 300,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                )
+                            },
+                            exitTransition = {
+                                slideOutOfContainer(
+                                    AnimatedContentTransitionScope.SlideDirection.Right,
+                                    animationSpec = tween(
+                                        durationMillis = 300,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                )
+                            }
+                        ) {
+                            DiagnosticsScreen(
+                                onNavigateBack = { navController.popBackStack() }
                             )
                         }
                     }

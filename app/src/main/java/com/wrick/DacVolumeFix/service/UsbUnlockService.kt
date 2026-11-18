@@ -205,15 +205,60 @@ class UsbUnlockService : Service() {
             }
         )
 
-        val finalNotification = NotificationCompat.Builder(this, CHANNEL_ID)
+        val detailsIntent = Intent(this, com.wrick.DacVolumeFix.ui.MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("extra_navigate_to", "diagnostics")
+        }
+        val detailsPendingIntent = android.app.PendingIntent.getActivity(
+            this,
+            1,
+            detailsIntent,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            }
+        )
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_notification_dac)
             .setContentIntent(contentIntent)
+            .addAction(0, "Details", detailsPendingIntent)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOngoing(false)
             .setAutoCancel(true)
-            .build()
+
+        if (!result.success) {
+            val retryIntent = Intent(this, UsbUnlockService::class.java).apply {
+                action = ACTION_UNLOCK
+                putExtra(UsbManager.EXTRA_DEVICE, device)
+                putExtra(EXTRA_TARGET_DB, targetVolumeDb)
+            }
+            val retryPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.PendingIntent.getForegroundService(
+                    this,
+                    2,
+                    retryIntent,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    } else {
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                )
+            } else {
+                android.app.PendingIntent.getService(
+                    this,
+                    2,
+                    retryIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                )
+            }
+            builder.addAction(0, "Retry", retryPendingIntent)
+        }
+
+        val finalNotification = builder.build()
 
         notificationManager.notify(COMPLETED_NOTIFICATION_ID, finalNotification)
         AppLogger.i(TAG, "Unlock outcome: ${result.message}")
