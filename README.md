@@ -40,7 +40,7 @@ This happens because the DAC initializes its internal hardware volume chip to an
 |---|---|---|---|
 | **Apple USB-C Adapter (US)** | Model A2049 (VID: `0x05AC`, PID: `0x110A`) | **Confirmed Working** | 1.0 Vrms (Full Output) |
 | **Apple USB-C Adapter (EU)** | Model A2155 (VID: `0x05AC`, PID: `0x110B`) | **Confirmed Working** | 0.5 Vrms (Full Output) |
-| **Conexant / Synaptics** | CX31993 (JCALLY JA04, Abigail, etc.) | *Expected Compatible* | Needs Community Test |
+| **Conexant / Synaptics** | CX31993 (JCALLY JA04, Abigail, etc.) | **Confirmed Working** | Full Hardware Volume |
 | **Realtek** | ALC5686 / ALC4042 / ALC4050 | *Expected Compatible* | Needs Community Test |
 | **Cirrus Logic** | CS43131 / CS43198 (Moondrop, Tanchjim) | *Expected Compatible* | Needs Community Test |
 | **FiiO** | KA11, KA13, JA11 | *Expected Compatible* | Needs Community Test |
@@ -54,12 +54,16 @@ This happens because the DAC initializes its internal hardware volume chip to an
 ## Why DacVolumeFix
 
 - **Pure Kotlin** — zero C++ native libraries, zero NDK, runs natively on any Android CPU
-- **2.2 MB** — no native binary overhead from cross-compiled `.so` files
-- **Invisible** — windowless background operation, never interrupts what you're doing
-- **One-time permission** — `device_filter.xml` pre-grants USB access, and `RECORD_AUDIO` permission suppresses Android's repeated USB audio capture warning dialog
+- **Truthful Status** — verifies every USB write with a `GET_CUR` read-back comparison; never displays success unless hardware confirms
+- **Audio-Aware Safety** — prioritizes quiet writes (no interface claim); avoids disruptive driver resets while media, calls, or alarms are active
+- **Automatic Re-Apply (Issue #1 Fix)** — monitors audio playback starts via framework callbacks; if DAC hardware volume drifts when playback begins, re-applies quietly within ~1 s (capped at 3 re-applies per attach)
+- **Quick Settings Tile** — one-tap manual trigger directly from your quick settings shade
+- **Tasker / MacroDroid Support** — exported trigger action `com.wrick.DacVolumeFix.ACTION_APPLY` (rate-limited to 1 per 2 seconds)
+- **Boot Recovery** — best-effort check on `BOOT_COMPLETED` for DACs plugged in during system startup
+- **In-Memory Diagnostics** — 200-line rotating log buffer, system info, and USB descriptor probe available in-app with one-tap sharing
+- **2.2 MB** — minimal footprint, zero native binary overhead
 - **Zero idle battery** — completely dormant when no DAC is connected, event-driven only
-- **Universal** — unlocks volume system-wide for every app, not tied to any specific music player
-- **Open source** — GPL-3.0, full source code available, no telemetry, no internet permission
+- **100% Offline** — GPL-3.0, no telemetry, no tracking, zero internet permission
 
 ---
 
@@ -71,44 +75,52 @@ Download the signed release APK from [GitHub Releases](https://github.com/Devesh
 ### Setup
 1. Install and launch **DacVolumeFix**.
 2. Grant requested permissions:
-   - **Microphone / Audio**: Required to suppress Android's repeated USB audio capture warning dialog on DAC connection (many DACs expose an ADC/microphone interface). DacVolumeFix never records or stores audio.
-   - **Notifications** (Android 13+): Displays the background volume unlock status.
+   - **Microphone / Audio** (`RECORD_AUDIO`): Required to suppress Android's repeated USB audio capture warning dialog on DAC connection (many DACs expose an ADC/microphone interface). DacVolumeFix never records or stores audio.
+   - **Notifications** (`POST_NOTIFICATIONS`, Android 13+): Displays the background volume unlock status and actionable notifications.
 3. Connect your USB DAC or 3.5mm adapter.
 4. The app automatically detects your DAC and unlocks the hardware volume.
-5. If "Auto-apply on connect" is enabled, future connections will automatically unlock in the background without needing to open the app.
+5. If "Auto-apply on connect" is enabled, future connections will automatically unlock in the background.
+
+---
+
+## External Automation (Tasker / MacroDroid)
+
+You can trigger volume application from external automation apps without opening the UI:
+
+- **Intent Action:** `com.wrick.DacVolumeFix.ACTION_APPLY`
+- **Target:** Broadcast Receiver
+- **Rate Limit:** 1 execution per 2,000 ms
+
+---
+
+## What Still Cannot Be Fixed (Honest Limitations)
+
+1. **DACs with No Hardware Volume Feature Unit:**  
+   Some USB DACs do not declare or implement a USB Audio Class Feature Unit containing hardware volume controls (e.g. fixed-gain DACs or pure stream receivers). On these devices, the hardware output is already at its physical maximum; digital attenuation in music players is the only volume control mechanism available. DacVolumeFix identifies this and reports "Unsupported".
+2. **Aggressive OEM Background Killers:**  
+   Certain Android skins (Xiaomi MIUI/HyperOS, Huawei EMUI, Vivo FuntouchOS, Samsung OneUI aggressive sleeping apps) aggressively terminate background services. If the OEM kills the service after DAC attach, the playback-start drift callback cannot run. To prevent this, disable battery optimization for DacVolumeFix (see [DontKillMyApp.com](https://dontkillmyapp.com)).
+3. **Restricted `ioctlInt` Environments:**  
+   Strategy 4 utilizes internal `android.system.Os.ioctlInt` reflection to issue `USBDEVFS_RESET` and re-bind `snd-usb-audio` if a force-claim was required. If an OEM or future Android version restricts this reflection, DacVolumeFix aborts Strategy 4 rather than leaving the audio driver detached and muted. Non-destructive Strategies 1–3 continue to operate normally.
 
 ---
 
 ## How It Works
 
-1. **Background Trampoline:** When your DAC is inserted, Android triggers an invisible, windowless dispatcher that launches without interrupting whatever you are doing.
+1. **Background Trampoline:** When your DAC is inserted, Android triggers an invisible, windowless dispatcher (`UsbTrampolineActivity`) that checks device interfaces and permissions.
 2. **Pure Framework Control Transfers:** DacVolumeFix is written entirely in pure Kotlin using Android's native `UsbDeviceConnection.controlTransfer()`, avoiding native C++ dependencies.
-3. **Automated Hardware Programming:** DacVolumeFix communicates with the DAC's AudioControl interface and Feature Unit, setting the digital attenuation register to 0 dB (or your custom target level).
-4. **Self-Terminating Service:** The unlock completes quickly, displays a confirmation notification in your status bar, and shuts down immediately. It consumes **0.0% battery** while idle.
+3. **Descriptor-Driven Volume Targeting:** Parses `bmaControls` from USB descriptors: if master channel 0 is declared, writes only to channel 0; otherwise targets declared individual channels.
+4. **Read-Back Verification:** Immediately executes `GET_CUR` transfers on the Feature Unit to verify that the hardware accepted the target volume within quantisation tolerance (1 dB).
+5. **Playback Drift Monitor:** Monitors framework audio playback configurations to detect if playback start caused the DAC to revert its hardware registers, quietly re-applying if needed.
 
 > 📖 **Want the deep technical breakdown?**  
 > Read our full [Technical Documentation & Architecture Specification](docs/TECHNICAL_DOCUMENTATION.md) covering kernel `devio` internals, UAC 8.8 fixed-point decibel conversion, descriptor parsing, and `USBDEVFS_RESET`.
 
 ---
 
-## Compatibility
-
-Compatible with Android 9.0 through Android 15 (API 28+):
-- **Android 15** (Vanilla Ice Cream — API 35)
-- **Android 14** (Upside Down Cake — API 34)
-- **Android 13** (Tiramisu — API 33)
-- **Android 12 / 12L** (Snow Cone — API 31 / 32)
-- **Android 11** (Red Velvet Cake — API 30)
-- **Android 10** (Quince Tart — API 29)
-- **Android 9.0** (Pie — API 28)
-
----
-
 ## Building from Source
 
 ### Prerequisites
-- Android Studio Ladybug (or newer)
-- JDK 17 or higher (tested with JDK 17, 21, and 25)
+- JDK 17 or 21 (tested with Eclipse Adoptium Temurin 21)
 - Android SDK (compileSdk 36, minSdk 28, targetSdk 35)
 
 ### Build Steps
@@ -117,12 +129,14 @@ Compatible with Android 9.0 through Android 15 (API 28+):
    git clone https://github.com/DeveshTone/DacVolumeFix.git
    cd DacVolumeFix
    ```
-2. Build the signed release APK using Gradle:
+2. Run unit tests:
    ```bash
-   ./gradlew assembleRelease
+   ./gradlew test
    ```
-3. The compiled APK will be generated at:
-   `app/build/outputs/apk/release/app-release.apk`
+3. Build the debug APK:
+   ```bash
+   ./gradlew assembleDebug
+   ```
 
 ---
 
@@ -130,21 +144,13 @@ Compatible with Android 9.0 through Android 15 (API 28+):
 
 | Permission | Type | Reason |
 |---|---|---|
-| `android.permission.RECORD_AUDIO` | Runtime | Required to suppress Android's repeated USB audio capture warning dialog on DAC connection (caused by DACs exposing an ADC/microphone interface). **DacVolumeFix never records or stores audio.** |
-| `android.permission.POST_NOTIFICATIONS` | Runtime | Displays a non-intrusive status bar notification when your DAC is unlocked on Android 13+. |
+| `android.permission.RECORD_AUDIO` | Runtime | Suppresses Android's repeated USB audio capture warning dialog on DAC connection. **DacVolumeFix never records or stores audio.** |
+| `android.permission.POST_NOTIFICATIONS` | Runtime | Displays a status bar notification when your DAC is unlocked on Android 13+. |
 | `android.permission.FOREGROUND_SERVICE` | Normal | Allows the transient unlock service to run reliably across Android versions. |
 | `android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE` | Normal | Required on Android 14+ for foreground services interacting with external USB hardware. |
+| `android.permission.RECEIVE_BOOT_COMPLETED` | Normal | Best-effort restore of hardware volume for DACs attached during device power-on. |
 
 DacVolumeFix is **100% offline** — zero internet permission (`android.permission.INTERNET`), zero telemetry, and zero tracking.
-
----
-
-## Contributing
-
-Pull requests and hardware test reports are welcome!
-
-- **Report a new DAC:** If you have tested a DAC or adapter, please submit a [DAC Compatibility Report](https://github.com/DeveshTone/DacVolumeFix/issues/new?template=dac_compatibility.yml) with your device's USB Vendor ID (VID) and Product ID (PID).
-- **Bug Reports & Feature Requests:** Please open an issue using the [Issue Templates](https://github.com/DeveshTone/DacVolumeFix/issues).
 
 ---
 
