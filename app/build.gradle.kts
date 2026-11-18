@@ -75,4 +75,7 @@ dependencies {
 
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
+
+  // Testing
+  testImplementation("junit:junit:4.13.2")
 }

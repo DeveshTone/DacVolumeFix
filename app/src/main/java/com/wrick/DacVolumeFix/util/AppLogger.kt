@@ -1,31 +1,190 @@
 package com.wrick.DacVolumeFix.util
 
+import android.content.Context
+import android.content.Intent
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.wrick.DacVolumeFix.BuildConfig
+import java.io.File
+import java.io.FileWriter
+import java.io.PrintWriter
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.Executors
 
 object AppLogger {
+
+    private const val MAX_BUFFER_ENTRIES = 200
+    private const val MAX_FILE_SIZE_BYTES = 256 * 1024L // 256 KB rotation limit
+
+    private val ringBuffer = ArrayDeque<String>(MAX_BUFFER_ENTRIES)
+    private val logExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AppLogger-Disk").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var baseDir: File? = null
+    @Volatile
+    private var primaryLogFile: File? = null
+    @Volatile
+    private var backupLogFile: File? = null
+
+    private fun getIsoTimestamp(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date())
+    }
+
+    fun init(filesDir: File) {
+        baseDir = filesDir
+        primaryLogFile = File(filesDir, "dac_log.txt")
+        backupLogFile = File(filesDir, "dac_log.1.txt")
+        i("AppLogger", "Logger initialized. Base dir: ${filesDir.absolutePath}")
+    }
+
+    fun installCrashHandler(filesDir: File) {
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val crashFile = File(filesDir, "crash.txt")
+                val timestamp = getIsoTimestamp()
+                val recentLogs = getLastLines(50).joinToString("\n")
+                val content = buildString {
+                    appendLine("CRASH REPORT - $timestamp")
+                    @Suppress("DEPRECATION")
+                    appendLine("Thread: ${thread.name} (id: ${thread.id})")
+                    appendLine("Throwable: ${throwable.javaClass.name}: ${throwable.message}")
+                    appendLine("--- STACK TRACE ---")
+                    appendLine(throwable.stackTraceToString())
+                    appendLine("--- RECENT LOGS (Last 50 lines) ---")
+                    appendLine(recentLogs)
+                }
+                crashFile.writeText(content)
+            } catch (e: Exception) {
+                Log.e("AppLogger", "Failed to write crash log: ${e.message}", e)
+            } finally {
+                defaultHandler?.uncaughtException(thread, throwable)
+            }
+        }
+    }
+
+    /**
+     * Required transition log format (D-11):
+     * <iso8601>|<state>|<vid>|<pid>|<unit>|<ch>|<wrote>|<read>|<strategy>|<reason>
+     */
+    fun logTransition(
+        state: String,
+        vid: Int,
+        pid: Int,
+        unit: Int? = null,
+        ch: Int? = null,
+        wrote: String? = null,
+        read: String? = null,
+        strategy: String? = null,
+        reason: String? = null
+    ) {
+        val iso = getIsoTimestamp()
+        val vidHex = String.format("0x%04X", vid)
+        val pidHex = String.format("0x%04X", pid)
+        val unitStr = unit?.toString() ?: "-"
+        val chStr = ch?.toString() ?: "-"
+        val wroteStr = wrote ?: "-"
+        val readStr = read ?: "-"
+        val stratStr = strategy ?: "-"
+        val reasonStr = reason ?: "-"
+
+        val line = "$iso|$state|$vidHex|$pidHex|$unitStr|$chStr|$wroteStr|$readStr|$stratStr|$reasonStr"
+        recordEntry(line)
+        Log.i("DacState", line)
+    }
 
     fun d(tag: String, msg: String) {
         if (BuildConfig.DEBUG) {
             Log.d(tag, msg)
         }
+        val entry = "${getIsoTimestamp()} D/$tag: $msg"
+        recordEntry(entry)
     }
 
     fun i(tag: String, msg: String) {
-        if (BuildConfig.DEBUG) {
-            Log.i(tag, msg)
-        }
+        Log.i(tag, msg)
+        val entry = "${getIsoTimestamp()} I/$tag: $msg"
+        recordEntry(entry)
     }
 
     fun w(tag: String, msg: String) {
-        if (BuildConfig.DEBUG) {
-            Log.w(tag, msg)
-        }
+        Log.w(tag, msg)
+        val entry = "${getIsoTimestamp()} W/$tag: $msg"
+        recordEntry(entry)
     }
 
     fun e(tag: String, msg: String, tr: Throwable? = null) {
-        if (BuildConfig.DEBUG) {
-            Log.e(tag, msg, tr)
+        Log.e(tag, msg, tr)
+        val stack = tr?.let { "\n" + it.stackTraceToString() } ?: ""
+        val entry = "${getIsoTimestamp()} E/$tag: $msg$stack"
+        recordEntry(entry)
+    }
+
+    private fun recordEntry(entry: String) {
+        synchronized(ringBuffer) {
+            if (ringBuffer.size >= MAX_BUFFER_ENTRIES) {
+                ringBuffer.removeFirst()
+            }
+            ringBuffer.addLast(entry)
+        }
+
+        val primary = primaryLogFile ?: return
+        val backup = backupLogFile ?: return
+
+        logExecutor.execute {
+            try {
+                if (primary.exists() && primary.length() >= MAX_FILE_SIZE_BYTES) {
+                    if (backup.exists()) {
+                        backup.delete()
+                    }
+                    primary.renameTo(backup)
+                }
+
+                PrintWriter(FileWriter(primary, true)).use { out ->
+                    out.println(entry)
+                }
+            } catch (ioe: Exception) {
+                Log.e("AppLogger", "File write error: ${ioe.message}")
+            }
         }
     }
+
+    fun getLog(): String {
+        return synchronized(ringBuffer) {
+            ringBuffer.joinToString("\n")
+        }
+    }
+
+    fun getLastLines(count: Int): List<String> {
+        return synchronized(ringBuffer) {
+            val list = ringBuffer.toList()
+            if (list.size <= count) list else list.takeLast(count)
+        }
+    }
+
+    fun clearLog() {
+        synchronized(ringBuffer) {
+            ringBuffer.clear()
+        }
+        val primary = primaryLogFile
+        val backup = backupLogFile
+        logExecutor.execute {
+            try {
+                primary?.let { if (it.exists()) it.delete() }
+                backup?.let { if (it.exists()) it.delete() }
+            } catch (e: Exception) {
+                Log.e("AppLogger", "Clear log error: ${e.message}")
+            }
+        }
+    }
+
+    fun getLogFile(): File? = primaryLogFile
 }
