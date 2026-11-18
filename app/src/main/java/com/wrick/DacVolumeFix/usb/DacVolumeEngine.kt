@@ -25,14 +25,10 @@ object DacVolumeEngine {
     private const val TAG = "DacVolumeEngine"
 
     // USB Audio Class (UAC) Request Types:
-    // 0x21: Host-to-Device (0x00) | Class-Specific (0x20) | Interface Recipient (0x01)
     private const val REQUEST_TYPE_SET_INTERFACE = 0x21
-    // 0x20: Host-to-Device (0x00) | Class-Specific (0x20) | Device Recipient (0x00)
     private const val REQUEST_TYPE_SET_DEVICE = 0x20
 
-    // 0xA1: Device-to-Host (0x80) | Class-Specific (0x20) | Interface Recipient (0x01)
     private const val REQUEST_TYPE_GET_INTERFACE = 0xA1
-    // 0xA0: Device-to-Host (0x80) | Class-Specific (0x20) | Device Recipient (0x00)
     private const val REQUEST_TYPE_GET_DEVICE = 0xA0
 
     private const val REQUEST_CUR = 0x01
@@ -58,7 +54,7 @@ object DacVolumeEngine {
         val vid = device.vendorId
         val pid = device.productId
 
-        AppLogger.i(TAG, "Starting verified framework DAC unlock for $deviceName [VID: 0x${vid.toString(16)}, PID: 0x${pid.toString(16)}] to $targetVolumeDb dB")
+        AppLogger.i(TAG, "Starting descriptor-driven DAC unlock for $deviceName [VID: 0x${vid.toString(16)}, PID: 0x${pid.toString(16)}] to $targetVolumeDb dB")
 
         if (!usbManager.hasPermission(device)) {
             AppLogger.w(TAG, "USB permission not granted for $deviceName")
@@ -134,24 +130,52 @@ object DacVolumeEngine {
             val parsedFeatureUnits = UsbDescriptorParser.findAudioFeatureUnits(rawDescriptors)
             AppLogger.i(TAG, "Parsed ${parsedFeatureUnits.size} Audio Feature Unit(s) from descriptors")
 
-            val candidateUnitIds = mutableListOf<Int>()
-            candidateUnitIds.addAll(parsedFeatureUnits.map { it.unitId })
-            if (!candidateUnitIds.contains(0x02)) candidateUnitIds.add(0x02) // Apple DAC Feature Unit 2
-            candidateUnitIds.addAll(listOf(0x05, 0x07, 0x06, 0x09, 0x0A, 0x01))
-            val distinctUnits = candidateUnitIds.distinct()
+            // D-10: Two distinct states
+            if (parsedFeatureUnits.isEmpty()) {
+                AppLogger.w(TAG, "No Feature Unit found in descriptors")
+                AppLogger.logTransition("Unsupported", vid, pid, reason = "No Feature Unit found")
+                return UnlockResult(
+                    success = false,
+                    deviceName = deviceName,
+                    vendorId = vid,
+                    productId = pid,
+                    appliedVolumeDb = targetVolumeDb,
+                    readVolumeDb = null,
+                    featureUnitId = null,
+                    status = DeviceStatus.Unsupported,
+                    message = "This DAC has no hardware volume control"
+                )
+            }
+
+            val unitsWithVolume = parsedFeatureUnits.filter { it.volumeChannels.isNotEmpty() }
+            if (unitsWithVolume.isEmpty()) {
+                AppLogger.w(TAG, "Feature Unit found but lacks hardware volume controls")
+                AppLogger.logTransition("Unsupported", vid, pid, reason = "Feature Unit lacks volume bit")
+                return UnlockResult(
+                    success = false,
+                    deviceName = deviceName,
+                    vendorId = vid,
+                    productId = pid,
+                    appliedVolumeDb = targetVolumeDb,
+                    readVolumeDb = null,
+                    featureUnitId = parsedFeatureUnits.first().unitId,
+                    status = DeviceStatus.Unsupported,
+                    message = "This DAC has a feature unit, but lacks hardware volume controls"
+                )
+            }
 
             // -------------------------------------------------------------
             // STRATEGY 1: Direct SET_CUR (0x21) WITHOUT claiming interface.
             // -------------------------------------------------------------
             AppLogger.i(TAG, "--- Strategy 1: Attempting 0x21 without claiming interface ---")
-            for (unitId in distinctUnits) {
-                val (success, readDb) = sendAndVerifyVolumeControlTransfer(
-                    connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+            for (fu in unitsWithVolume) {
+                val (success, readDb) = dispatchWrite(
+                    connection, fu, controlIntfId, volumeBytes, targetVolumeDb,
                     REQUEST_TYPE_SET_INTERFACE, REQUEST_TYPE_GET_INTERFACE
                 )
                 if (success) {
-                    AppLogger.i(TAG, "[STRATEGY 1 SUCCESS] Verified on Unit $unitId via 0x21 (Read-back: ${readDb}dB)")
-                    AppLogger.logTransition("Applied", vid, pid, unit = unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy1", reason = "Read-back verified")
+                    AppLogger.i(TAG, "[STRATEGY 1 SUCCESS] Verified on Unit ${fu.unitId} (Read-back: ${readDb}dB)")
+                    AppLogger.logTransition("Applied", vid, pid, unit = fu.unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy1", reason = "Read-back verified")
                     return UnlockResult(
                         success = true,
                         deviceName = deviceName,
@@ -159,7 +183,7 @@ object DacVolumeEngine {
                         productId = pid,
                         appliedVolumeDb = targetVolumeDb,
                         readVolumeDb = readDb,
-                        featureUnitId = unitId,
+                        featureUnitId = fu.unitId,
                         status = DeviceStatus.Applied,
                         message = "Set $targetVolumeDb dB · read back ${readDb ?: targetVolumeDb} dB"
                     )
@@ -169,15 +193,15 @@ object DacVolumeEngine {
             // -------------------------------------------------------------
             // STRATEGY 2: SET_CUR with Device Recipient (0x20).
             // -------------------------------------------------------------
-            AppLogger.i(TAG, "--- Strategy 2: Attempting 0x20 (Device recipient) without claim ---")
-            for (unitId in distinctUnits) {
-                val (success, readDb) = sendAndVerifyVolumeControlTransfer(
-                    connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+            AppLogger.i(TAG, "--- Strategy 2: Attempting 0x20 without claim ---")
+            for (fu in unitsWithVolume) {
+                val (success, readDb) = dispatchWrite(
+                    connection, fu, controlIntfId, volumeBytes, targetVolumeDb,
                     REQUEST_TYPE_SET_DEVICE, REQUEST_TYPE_GET_DEVICE
                 )
                 if (success) {
-                    AppLogger.i(TAG, "[STRATEGY 2 SUCCESS] Verified on Unit $unitId via 0x20 (Read-back: ${readDb}dB)")
-                    AppLogger.logTransition("Applied", vid, pid, unit = unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy2", reason = "Read-back verified")
+                    AppLogger.i(TAG, "[STRATEGY 2 SUCCESS] Verified on Unit ${fu.unitId} (Read-back: ${readDb}dB)")
+                    AppLogger.logTransition("Applied", vid, pid, unit = fu.unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy2", reason = "Read-back verified")
                     return UnlockResult(
                         success = true,
                         deviceName = deviceName,
@@ -185,7 +209,7 @@ object DacVolumeEngine {
                         productId = pid,
                         appliedVolumeDb = targetVolumeDb,
                         readVolumeDb = readDb,
-                        featureUnitId = unitId,
+                        featureUnitId = fu.unitId,
                         status = DeviceStatus.Applied,
                         message = "Set $targetVolumeDb dB · read back ${readDb ?: targetVolumeDb} dB"
                     )
@@ -205,14 +229,14 @@ object DacVolumeEngine {
 
             if (nonForceClaimed) {
                 try {
-                    for (unitId in distinctUnits) {
-                        val (success, readDb) = sendAndVerifyVolumeControlTransfer(
-                            connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+                    for (fu in unitsWithVolume) {
+                        val (success, readDb) = dispatchWrite(
+                            connection, fu, controlIntfId, volumeBytes, targetVolumeDb,
                             REQUEST_TYPE_SET_INTERFACE, REQUEST_TYPE_GET_INTERFACE
                         )
                         if (success) {
-                            AppLogger.i(TAG, "[STRATEGY 3 SUCCESS] Verified on Unit $unitId with non-force claim")
-                            AppLogger.logTransition("Applied", vid, pid, unit = unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy3", reason = "Read-back verified")
+                            AppLogger.i(TAG, "[STRATEGY 3 SUCCESS] Verified on Unit ${fu.unitId} with non-force claim")
+                            AppLogger.logTransition("Applied", vid, pid, unit = fu.unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy3", reason = "Read-back verified")
                             return UnlockResult(
                                 success = true,
                                 deviceName = deviceName,
@@ -220,7 +244,7 @@ object DacVolumeEngine {
                                 productId = pid,
                                 appliedVolumeDb = targetVolumeDb,
                                 readVolumeDb = readDb,
-                                featureUnitId = unitId,
+                                featureUnitId = fu.unitId,
                                 status = DeviceStatus.Applied,
                                 message = "Set $targetVolumeDb dB · read back ${readDb ?: targetVolumeDb} dB"
                             )
@@ -248,19 +272,19 @@ object DacVolumeEngine {
 
             if (forceClaimed) {
                 var anySuccess = false
-                var successfulUnitId = 2
+                var successfulUnitId = unitsWithVolume.first().unitId
                 var verifiedReadDb: Int? = null
                 var resetOk = false
 
                 try {
-                    for (unitId in distinctUnits) {
-                        val (success, readDb) = sendAndVerifyVolumeControlTransfer(
-                            connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+                    for (fu in unitsWithVolume) {
+                        val (success, readDb) = dispatchWrite(
+                            connection, fu, controlIntfId, volumeBytes, targetVolumeDb,
                             REQUEST_TYPE_SET_INTERFACE, REQUEST_TYPE_GET_INTERFACE
                         )
                         if (success) {
                             anySuccess = true
-                            successfulUnitId = unitId
+                            successfulUnitId = fu.unitId
                             verifiedReadDb = readDb
                             break
                         }
@@ -271,14 +295,13 @@ object DacVolumeEngine {
                     } catch (e: Exception) {
                         AppLogger.w(TAG, "releaseInterface error: ${e.message}")
                     }
-                    // CRUCIAL: Capture resetOk in finally without returning inside finally (D-7)
                     resetOk = resetUsbDevice(connection.fileDescriptor)
                     AppLogger.i(TAG, "Kernel driver re-bind USBDEVFS_RESET: resetOk=$resetOk")
                 }
 
                 if (anySuccess) {
                     if (!resetOk) {
-                        AppLogger.e(TAG, "Strategy 4 write accepted but USBDEVFS_RESET failed. Kernel driver not re-bound.")
+                        AppLogger.e(TAG, "Strategy 4 write accepted but USBDEVFS_RESET failed.")
                         AppLogger.logTransition("Blocked", vid, pid, unit = successfulUnitId, strategy = "Strategy4", reason = "USBDEVFS_RESET failed")
                         return UnlockResult(
                             success = false,
@@ -382,63 +405,56 @@ object DacVolumeEngine {
         }
     }
 
-    private fun sendAndVerifyVolumeControlTransfer(
+    /**
+     * D-9: If channel 0 (master) is declared, write ONLY channel 0.
+     * Write per-channel only when master is absent. Do not write both.
+     */
+    private fun dispatchWrite(
         connection: UsbDeviceConnection,
-        featureUnitId: Int,
+        fu: ParsedFeatureUnit,
         interfaceNumber: Int,
         volumeBytes: ByteArray,
         targetVolumeDb: Int,
         setRequestType: Int,
         getRequestType: Int
     ): Pair<Boolean, Int?> {
-        val index = (featureUnitId shl 8) or (interfaceNumber and 0xFF)
-
-        // Channel 1 (Left): 0x0201
-        val leftValue = (FU_VOLUME_CONTROL shl 8) or 0x01
-        val leftResult = connection.controlTransfer(
-            setRequestType,
-            REQUEST_CUR,
-            leftValue,
-            index,
-            volumeBytes,
-            volumeBytes.size,
-            TIMEOUT_MS
-        )
-
-        // Channel 2 (Right): 0x0202
-        val rightValue = (FU_VOLUME_CONTROL shl 8) or 0x02
-        val rightResult = connection.controlTransfer(
-            setRequestType,
-            REQUEST_CUR,
-            rightValue,
-            index,
-            volumeBytes,
-            volumeBytes.size,
-            TIMEOUT_MS
-        )
-
-        AppLogger.d(TAG, "controlTransfer unit=$featureUnitId ch1=$leftResult, ch2=$rightResult (reqType=0x${setRequestType.toString(16)})")
-
-        // Per D-4: relax write check to result >= 0 ("accepted"), and let read-back decide pass/fail
-        if (leftResult < 0 && rightResult < 0) {
-            return Pair(false, null)
-        }
-
-        // GET_CUR read-back verification
-        val leftReadRaw = readChannelVolume(connection, featureUnitId, interfaceNumber, 0x01, getRequestType)
-        val rightReadRaw = readChannelVolume(connection, featureUnitId, interfaceNumber, 0x02, getRequestType)
-
         val expectedFixedPoint = (targetVolumeDb * 256).toShort().toInt()
-        val tolerance = DEFAULT_TOLERANCE_FIXED_POINT // 1.0 dB (256) per D-4
+        val index = (fu.unitId shl 8) or (interfaceNumber and 0xFF)
 
-        val leftOk = leftReadRaw != null && abs(leftReadRaw - expectedFixedPoint) <= tolerance
-        val rightOk = rightReadRaw != null && abs(rightReadRaw - expectedFixedPoint) <= tolerance
+        if (0 in fu.volumeChannels) {
+            // Write ONLY master channel 0
+            val value = (FU_VOLUME_CONTROL shl 8) or 0x00
+            val res = connection.controlTransfer(setRequestType, REQUEST_CUR, value, index, volumeBytes, volumeBytes.size, TIMEOUT_MS)
+            if (res < 0) return Pair(false, null)
 
-        val verified = (leftOk && (rightReadRaw == null || rightOk)) || (rightOk && leftReadRaw == null)
-        val readDb = (leftReadRaw ?: rightReadRaw)?.let { it / 256 }
+            val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, 0, getRequestType)
+            val verified = readRaw != null && abs(readRaw - expectedFixedPoint) <= DEFAULT_TOLERANCE_FIXED_POINT
+            return Pair(verified, readRaw?.let { it / 256 })
+        } else {
+            // Write per-channel only when master is absent
+            val channelsToWrite = if (fu.volumeChannels.isNotEmpty()) fu.volumeChannels else listOf(1, 2)
+            var allAccepted = true
+            for (ch in channelsToWrite) {
+                val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
+                val res = connection.controlTransfer(setRequestType, REQUEST_CUR, value, index, volumeBytes, volumeBytes.size, TIMEOUT_MS)
+                if (res < 0) {
+                    allAccepted = false
+                }
+            }
+            if (!allAccepted) return Pair(false, null)
 
-        AppLogger.d(TAG, "Read-back verification unit=$featureUnitId: left=$leftReadRaw, right=$rightReadRaw, expected=$expectedFixedPoint, verified=$verified")
-
-        return Pair(verified, readDb)
+            var allVerified = true
+            var sampleReadDb: Int? = null
+            for (ch in channelsToWrite) {
+                val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, ch, getRequestType)
+                if (readRaw == null || abs(readRaw - expectedFixedPoint) > DEFAULT_TOLERANCE_FIXED_POINT) {
+                    allVerified = false
+                }
+                if (sampleReadDb == null && readRaw != null) {
+                    sampleReadDb = readRaw / 256
+                }
+            }
+            return Pair(allVerified, sampleReadDb)
+        }
     }
 }

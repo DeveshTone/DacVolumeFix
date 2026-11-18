@@ -98,31 +98,31 @@ object AppLogger {
 
         val line = "$iso|$state|$vidHex|$pidHex|$unitStr|$chStr|$wroteStr|$readStr|$stratStr|$reasonStr"
         recordEntry(line)
-        Log.i("DacState", line)
+        try { Log.i("DacState", line) } catch (_: Throwable) {}
     }
 
     fun d(tag: String, msg: String) {
         if (BuildConfig.DEBUG) {
-            Log.d(tag, msg)
+            try { Log.d(tag, msg) } catch (_: Throwable) {}
         }
         val entry = "${getIsoTimestamp()} D/$tag: $msg"
         recordEntry(entry)
     }
 
     fun i(tag: String, msg: String) {
-        Log.i(tag, msg)
+        try { Log.i(tag, msg) } catch (_: Throwable) {}
         val entry = "${getIsoTimestamp()} I/$tag: $msg"
         recordEntry(entry)
     }
 
     fun w(tag: String, msg: String) {
-        Log.w(tag, msg)
+        try { Log.w(tag, msg) } catch (_: Throwable) {}
         val entry = "${getIsoTimestamp()} W/$tag: $msg"
         recordEntry(entry)
     }
 
     fun e(tag: String, msg: String, tr: Throwable? = null) {
-        Log.e(tag, msg, tr)
+        try { Log.e(tag, msg, tr) } catch (_: Throwable) {}
         val stack = tr?.let { "\n" + it.stackTraceToString() } ?: ""
         val entry = "${getIsoTimestamp()} E/$tag: $msg$stack"
         recordEntry(entry)
