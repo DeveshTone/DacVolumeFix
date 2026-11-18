@@ -4,4 +4,10 @@
     <string name="notification_channel_desc">Shows status when USB DAC volume is applied</string>
     <string name="notification_dac_detected_title">DAC detected</string>
     <string name="notification_dac_detected_desc">Tap to apply volume</string>
+    <string name="tile_label">Apply DAC Volume</string>
+    <string name="tile_no_dac">No DAC</string>
+    <string name="tile_disconnected">Disconnected</string>
+    <string name="tile_permission_needed">Allow USB</string>
+    <string name="tile_apply_label">Apply Volume</string>
+    <string name="tile_applied">Applied</string>
 </resources>

@@ -54,6 +54,27 @@
             android:foregroundServiceType="connectedDevice"
             android:exported="false" />
 
+        <!-- Quick Settings Tile -->
+        <service
+            android:name=".service.DacTileService"
+            android:icon="@drawable/ic_notification_dac"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Exported BroadcastReceiver for Tasker / MacroDroid automation -->
+        <receiver
+            android:name=".receiver.ApplyReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.wrick.DacVolumeFix.ACTION_APPLY" />
+            </intent-filter>
+        </receiver>
+
         <!-- FileProvider for sharing diagnostics and crash logs -->
         <provider
             android:name="androidx.core.content.FileProvider"
