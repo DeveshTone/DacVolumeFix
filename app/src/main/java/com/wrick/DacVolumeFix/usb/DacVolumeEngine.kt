@@ -7,6 +7,7 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import com.wrick.DacVolumeFix.data.DeviceStatus
 import com.wrick.DacVolumeFix.util.AppLogger
+import com.wrick.DacVolumeFix.util.HiddenApiBypass
 import kotlin.math.abs
 
 data class UnlockResult(
@@ -39,6 +40,10 @@ object DacVolumeEngine {
 
     private const val TIMEOUT_MS = 1500
     private const val DEFAULT_TOLERANCE_FIXED_POINT = 256 // 1.0 dB = 256 in 8.8 fixed-point
+
+    // _IO('U', 20) from linux/usbdevice_fs.h — re-enumerates the device so the
+    // kernel audio driver re-binds after a force claim detached it.
+    private const val USBDEVFS_RESET = 21780
 
     fun dbToUacVolumeBytes(volumeDb: Int): ByteArray {
         val clampedDb = volumeDb.coerceIn(-80, 0)
@@ -340,14 +345,15 @@ object DacVolumeEngine {
                         } catch (e: Exception) {
                             AppLogger.w(TAG, "releaseInterface error: ${e.message}")
                         }
-                        resetOk = resetUsbDevice(connection.fileDescriptor)
-                        AppLogger.i(TAG, "Kernel driver re-bind USBDEVFS_RESET: resetOk=$resetOk")
+                        resetOk = rebindKernelDriver(connection, device) ||
+                            resetUsbDevice(connection.fileDescriptor)
+                        AppLogger.i(TAG, "Kernel driver re-bind: ok=$resetOk")
                     }
 
                     if (anySuccess) {
                         if (!resetOk) {
-                            AppLogger.e(TAG, "Strategy 4 write accepted but USBDEVFS_RESET failed.")
-                            AppLogger.logTransition("Blocked", vid, pid, unit = successfulUnitId, strategy = "Strategy4", reason = "USBDEVFS_RESET failed")
+                            AppLogger.e(TAG, "Strategy 4 write accepted but the audio driver could not be re-bound.")
+                            AppLogger.logTransition("Blocked", vid, pid, unit = successfulUnitId, strategy = "Strategy4", reason = "Driver re-bind failed")
                             return UnlockResult(
                                 success = false,
                                 deviceName = deviceName,
@@ -359,7 +365,7 @@ object DacVolumeEngine {
                                 interfaceNumber = controlIntfId,
                                 channel = successfulChannel,
                                 status = DeviceStatus.Blocked,
-                                message = "USB reset failed after claim — audio driver not restored"
+                                message = "Volume written, but the audio driver did not come back — unplug and replug the DAC"
                             )
                         }
                         AppLogger.logTransition("Applied", vid, pid, unit = successfulUnitId, wrote = "${targetVolumeDb}dB", read = "${verifiedReadDb}dB", strategy = "Strategy4", reason = "Read-back verified with driver re-bound")
@@ -418,7 +424,35 @@ object DacVolumeEngine {
         }
     }
 
+    /**
+     * A force claim detaches the kernel audio driver from every interface of the
+     * DAC. Re-setting the current configuration makes the kernel unbind and re-add
+     * those interfaces, which re-runs driver probe — the same effect as
+     * USBDEVFS_RESET, but through public API that is not on ART's blocklist.
+     */
+    private fun rebindKernelDriver(connection: UsbDeviceConnection, device: UsbDevice): Boolean {
+        val config = device.getConfiguration(0)
+        return try {
+            val ok = connection.setConfiguration(config)
+            AppLogger.i(TAG, "setConfiguration(id=${config.id}) for driver re-bind: ok=$ok")
+            ok
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "setConfiguration for driver re-bind failed: ${e.message}", e)
+            false
+        }
+    }
+
     private fun resetUsbDevice(fdInt: Int): Boolean {
+        if (NativeBridge.isAvailable) {
+            val res = NativeBridge.resetDevice(fdInt)
+            AppLogger.i(TAG, "Native ioctl(USBDEVFS_RESET) returned: $res")
+            if (res == 0) return true
+        }
+
+        if (!HiddenApiBypass.ensure()) {
+            AppLogger.e(TAG, "USBDEVFS_RESET skipped: hidden API exemption unavailable (${HiddenApiBypass.lastError})")
+            return false
+        }
         return try {
             val fdObj = java.io.FileDescriptor()
             val descField = java.io.FileDescriptor::class.java.getDeclaredField("descriptor")
@@ -426,13 +460,21 @@ object DacVolumeEngine {
             descField.setInt(fdObj, fdInt)
 
             val osClass = Class.forName("android.system.Os")
-            val ioctlMethod = osClass.getMethod(
-                "ioctlInt",
-                java.io.FileDescriptor::class.java,
-                Int::class.javaPrimitiveType
-            )
-            val res = ioctlMethod.invoke(null, fdObj, 21780) as Int
-            AppLogger.i(TAG, "USBDEVFS_RESET (ioctlInt 21780) returned: $res")
+            val ioctlMethod = try {
+                osClass.getMethod(
+                    "ioctlInt",
+                    java.io.FileDescriptor::class.java,
+                    Int::class.javaPrimitiveType
+                )
+            } catch (e: NoSuchMethodException) {
+                val available = osClass.declaredMethods
+                    .filter { it.name == "ioctlInt" }
+                    .joinToString { it.parameterTypes.joinToString(",", "(", ")") }
+                AppLogger.e(TAG, "ioctlInt(FileDescriptor,int) unavailable; Os has: $available")
+                throw e
+            }
+            val res = ioctlMethod.invoke(null, fdObj, USBDEVFS_RESET) as Int
+            AppLogger.i(TAG, "USBDEVFS_RESET ($USBDEVFS_RESET) returned: $res")
             res == 0
         } catch (e: Exception) {
             AppLogger.e(TAG, "USBDEVFS_RESET failed: ${e.message}", e)
@@ -460,9 +502,12 @@ object DacVolumeEngine {
                 curBuffer.size,
                 500
             )
+            AppLogger.d(TAG, "GET_CUR 0x%02X unit=%d ch=%d index=0x%04X res=%d".format(requestType, featureUnitId, channel, index, res))
             if (res >= 2) {
                 val raw = (curBuffer[0].toInt() and 0xFF) or (curBuffer[1].toInt() shl 8)
-                raw.toShort().toInt()
+                val readShort = raw.toShort().toInt()
+                AppLogger.d(TAG, "GET_CUR unit=$featureUnitId ch=$channel read: raw=$raw (${readShort / 256} dB)")
+                readShort
             } else {
                 null
             }
@@ -508,9 +553,11 @@ object DacVolumeEngine {
     }
 
     /**
-     * D-9: If channel 0 (master) is declared, write ONLY channel 0.
-     * Write per-channel only when master is absent. Do not write both.
-     * F7: Tolerance = one bResolution step, minimum 256.
+     * Attempts volume write and verification on declared Feature Unit channels.
+     * Strategy:
+     * 1. Try master channel 0 first if declared.
+     * 2. If channel 0 is rejected (res < 0) or read-back fails, fall back to stereo channels 1 & 2.
+     * 3. Tolerance = one bResolution step, minimum 256.
      * Returns Triple(success: Boolean, readDb: Int?, writtenChannel: Int).
      */
     private fun dispatchWrite(
@@ -525,46 +572,53 @@ object DacVolumeEngine {
         val expectedFixedPoint = (targetVolumeDb * 256).toShort().toInt()
         val index = (fu.unitId shl 8) or (interfaceNumber and 0xFF)
 
+        // Try master channel 0 first if declared
         if (0 in fu.volumeChannels) {
-            // Write ONLY master channel 0
             val value = (FU_VOLUME_CONTROL shl 8) or 0x00
             val res = connection.controlTransfer(setRequestType, REQUEST_CUR, value, index, volumeBytes, volumeBytes.size, TIMEOUT_MS)
-            if (res < 0) return Triple(false, null, 0)
-
-            val resolution = readChannelResolution(connection, fu.unitId, interfaceNumber, 0, getRequestType)
-            val tolerance = maxOf(resolution ?: DEFAULT_TOLERANCE_FIXED_POINT, DEFAULT_TOLERANCE_FIXED_POINT)
-
-            val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, 0, getRequestType)
-            val verified = readRaw != null && abs(readRaw - expectedFixedPoint) <= tolerance
-            return Triple(verified, readRaw?.let { it / 256 }, 0)
-        } else {
-            // Write per-channel only when master is absent
-            val channelsToWrite = if (fu.volumeChannels.isNotEmpty()) fu.volumeChannels else listOf(1, 2)
-            var allAccepted = true
-            for (ch in channelsToWrite) {
-                val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
-                val res = connection.controlTransfer(setRequestType, REQUEST_CUR, value, index, volumeBytes, volumeBytes.size, TIMEOUT_MS)
-                if (res < 0) {
-                    allAccepted = false
-                }
-            }
-            if (!allAccepted) return Triple(false, null, channelsToWrite.firstOrNull() ?: 1)
-
-            var allVerified = true
-            var sampleReadDb: Int? = null
-            for (ch in channelsToWrite) {
-                val resolution = readChannelResolution(connection, fu.unitId, interfaceNumber, ch, getRequestType)
+            AppLogger.d(TAG, "SET_CUR 0x%02X unit=%d ch=0 index=0x%04X res=%d".format(setRequestType, fu.unitId, index, res))
+            if (res >= 0) {
+                val resolution = readChannelResolution(connection, fu.unitId, interfaceNumber, 0, getRequestType)
                 val tolerance = maxOf(resolution ?: DEFAULT_TOLERANCE_FIXED_POINT, DEFAULT_TOLERANCE_FIXED_POINT)
 
-                val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, ch, getRequestType)
-                if (readRaw == null || abs(readRaw - expectedFixedPoint) > tolerance) {
-                    allVerified = false
+                val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, 0, getRequestType)
+                if (readRaw != null && abs(readRaw - expectedFixedPoint) <= tolerance) {
+                    AppLogger.i(TAG, "Master ch=0 verified on unit=${fu.unitId} (readRaw=$readRaw)")
+                    return Triple(true, readRaw / 256, 0)
                 }
-                if (sampleReadDb == null && readRaw != null) {
-                    sampleReadDb = readRaw / 256
-                }
+                AppLogger.d(TAG, "Master ch=0 read-back failed (readRaw=$readRaw, expected=$expectedFixedPoint); falling back to stereo channels 1+2")
+            } else {
+                AppLogger.d(TAG, "Master ch=0 write rejected (res=$res); falling back to stereo channels 1+2")
             }
-            return Triple(allVerified, sampleReadDb, channelsToWrite.firstOrNull() ?: 1)
         }
+
+        // Stereo / per-channel fallback (channels 1 & 2)
+        val channelsToWrite = fu.volumeChannels.filter { it != 0 }.ifEmpty { listOf(1, 2) }
+        var allAccepted = true
+        for (ch in channelsToWrite) {
+            val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
+            val res = connection.controlTransfer(setRequestType, REQUEST_CUR, value, index, volumeBytes, volumeBytes.size, TIMEOUT_MS)
+            AppLogger.d(TAG, "SET_CUR 0x%02X unit=%d ch=%d index=0x%04X res=%d".format(setRequestType, fu.unitId, ch, index, res))
+            if (res < 0) {
+                allAccepted = false
+            }
+        }
+        if (!allAccepted) return Triple(false, null, channelsToWrite.firstOrNull() ?: 1)
+
+        var allVerified = true
+        var sampleReadDb: Int? = null
+        for (ch in channelsToWrite) {
+            val resolution = readChannelResolution(connection, fu.unitId, interfaceNumber, ch, getRequestType)
+            val tolerance = maxOf(resolution ?: DEFAULT_TOLERANCE_FIXED_POINT, DEFAULT_TOLERANCE_FIXED_POINT)
+
+            val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, ch, getRequestType)
+            if (readRaw == null || abs(readRaw - expectedFixedPoint) > tolerance) {
+                allVerified = false
+            }
+            if (sampleReadDb == null && readRaw != null) {
+                sampleReadDb = readRaw / 256
+            }
+        }
+        return Triple(allVerified, sampleReadDb, channelsToWrite.firstOrNull() ?: 1)
     }
 }

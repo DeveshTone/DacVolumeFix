@@ -88,14 +88,22 @@ object DacSelfTest {
             steps.add(SelfTestStepResult("Parse Audio Feature Unit", true, "Found Feature Unit ID ${fu.unitId} (channels: ${fu.volumeChannels})"))
 
             val index = (fu.unitId shl 8) or (controlIntf.id and 0xFF)
-            val testChannels = if (0 in fu.volumeChannels) listOf(0) else if (fu.volumeChannels.isNotEmpty()) fu.volumeChannels else listOf(1, 2)
+            val candidateChannels = if (0 in fu.volumeChannels) {
+                // If master ch 0 is declared, test ch 0 first, but fall back to ch 1 & 2 if ch 0 fails
+                listOf(0, 1, 2)
+            } else if (fu.volumeChannels.isNotEmpty()) {
+                fu.volumeChannels
+            } else {
+                listOf(1, 2)
+            }
 
-            // STEP 2: Read pre-test initial values for each channel
+            // STEP 2: Read pre-test initial values
             val preTestValues = mutableMapOf<Int, ByteArray>()
-            for (ch in testChannels) {
+            for (ch in candidateChannels) {
                 val buf = ByteArray(2)
                 val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
                 val res = connection.controlTransfer(REQUEST_TYPE_GET, REQUEST_CUR, value, index, buf, buf.size, TIMEOUT_MS)
+                AppLogger.d(TAG, "Self-test GET_CUR ch$ch index=0x%04X res=$res".format(index))
                 if (res >= 2) {
                     preTestValues[ch] = buf.copyOf()
                     val raw = (buf[0].toInt() and 0xFF) or (buf[1].toInt() shl 8)
@@ -109,7 +117,10 @@ object DacSelfTest {
                 steps.add(SelfTestStepResult("Read Pre-Test Volume (GET_CUR)", false, "Failed to read initial volume on any channel"))
                 return@withContext SelfTestReport(devName, vidHex, pidHex, steps, false, false)
             }
-            steps.add(SelfTestStepResult("Read Pre-Test Volume (GET_CUR)", true, "Read initial values for ${preTestValues.size} channel(s)"))
+            steps.add(SelfTestStepResult("Read Pre-Test Volume (GET_CUR)", true, "Read initial values for ${preTestValues.size} channel(s) (${preTestValues.keys})"))
+
+            // Select verified active channels
+            val activeChannels = preTestValues.keys.toList()
 
             // Try-finally block ensures RESTORE always runs on both success and failure paths!
             try {
@@ -117,7 +128,7 @@ object DacSelfTest {
                 val testTargetDb = -10
                 val testBytes = DacVolumeEngine.dbToUacVolumeBytes(testTargetDb)
                 var writeSuccess = true
-                for (ch in testChannels) {
+                for (ch in activeChannels) {
                     val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
                     val res = connection.controlTransfer(REQUEST_TYPE_SET, REQUEST_CUR, value, index, testBytes, testBytes.size, TIMEOUT_MS)
                     AppLogger.i(TAG, "Self-test write test value ($testTargetDb dB) to ch$ch result=$res")
@@ -128,7 +139,7 @@ object DacSelfTest {
                 // STEP 4: Read-back compare
                 val expectedFixed = (testTargetDb * 256).toShort().toInt()
                 var comparePassed = writeSuccess
-                for (ch in testChannels) {
+                for (ch in activeChannels) {
                     val readRaw = DacVolumeEngine.readChannelVolume(connection, fu.unitId, controlIntf.id, ch, REQUEST_TYPE_GET)
                     AppLogger.i(TAG, "Self-test verify read-back ch$ch: readRaw=$readRaw, expected=$expectedFixed")
                     if (readRaw == null || abs(readRaw - expectedFixed) > 256) {

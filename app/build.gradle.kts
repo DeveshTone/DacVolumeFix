@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.wrick.DacVolumeFix"
     compileSdk = 36
+    ndkVersion = "26.3.11579264"
     defaultConfig {
         applicationId = "com.wrick.DacVolumeFix"
         minSdk = 28
@@ -40,6 +41,13 @@ android {
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
       }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     testOptions {
