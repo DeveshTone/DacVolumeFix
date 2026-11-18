@@ -187,4 +187,30 @@ object AppLogger {
     }
 
     fun getLogFile(): File? = primaryLogFile
+
+    fun shareLog(context: Context) {
+        val file = primaryLogFile ?: return
+        if (!file.exists()) {
+            w("AppLogger", "No log file to share")
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share DAC Log").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (e: Exception) {
+            e("AppLogger", "Failed to share log file: ${e.message}", e)
+        }
+    }
 }
