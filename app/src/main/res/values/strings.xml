@@ -5,6 +5,10 @@
     <string name="notification_dac_detected_title">DAC detected</string>
     <string name="notification_dac_detected_desc">Tap to apply volume</string>
     <string name="notification_deferred_desc">Call or alarm active — volume will apply when ended</string>
+    <string name="notification_tap_allow_usb">Tap to allow USB access</string>
+    <string name="notification_no_hardware_volume">This DAC has no hardware volume control</string>
+    <string name="notification_fu_no_volume">This DAC has a feature unit, but lacks hardware volume controls</string>
+    <string name="notification_connection_blocked">Could not open USB connection. Close other USB audio apps and retry.</string>
     <string name="tile_label">Apply DAC Volume</string>
     <string name="tile_no_dac">No DAC</string>
     <string name="tile_disconnected">Disconnected</string>

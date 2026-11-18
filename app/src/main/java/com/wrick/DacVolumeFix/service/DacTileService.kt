@@ -80,67 +80,62 @@ class DacTileService : TileService() {
 
         val repository = DacRepository(this)
         val hasPerm = usbManager.hasPermission(device)
-        val rawDesc = if (hasPerm) {
-            try {
-                val conn = usbManager.openDevice(device)
-                val raw = conn?.rawDescriptors
-                try { conn?.close() } catch (_: Exception) {}
-                raw
-            } catch (_: Exception) { null }
-        } else {
-            null
+        if (!hasPerm) {
+            AppLogger.i(TAG, "Tile: NeedPermission. Launching MainActivity.")
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                0,
+                launchIntent,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+            )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startActivityAndCollapse(pendingIntent)
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(launchIntent)
+            }
+            return
         }
+
+        // B3: Do not derive hasVolumeFeatureUnit from a failed openDevice.
+        val conn = try { usbManager.openDevice(device) } catch (_: Exception) { null }
+        if (conn == null) {
+            AppLogger.w(TAG, "Tile: openDevice returned null -> Blocked. Starting UsbUnlockService.")
+            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Blocked)
+            try {
+                UsbUnlockService.startForDevice(this, device)
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Tile failed to start UsbUnlockService: ${e.message}", e)
+            }
+            return
+        }
+
+        val rawDesc = conn.rawDescriptors
+        try { conn.close() } catch (_: Exception) {}
         val hasVolumeFu = com.wrick.DacVolumeFix.usb.UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
 
-        val decision = com.wrick.DacVolumeFix.usb.decide(
-            hasPermission = hasPerm,
-            hasVolumeFeatureUnit = hasVolumeFu,
-            deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
-        )
+        if (!hasVolumeFu) {
+            AppLogger.i(TAG, "Tile: Device lacks volume Feature Unit -> Unsupported.")
+            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Unsupported)
+            return
+        }
 
-        when (decision) {
-            com.wrick.DacVolumeFix.usb.WriteMode.DoneAlready,
-            com.wrick.DacVolumeFix.usb.WriteMode.ApplyQuiet,
-            com.wrick.DacVolumeFix.usb.WriteMode.ApplyLoud -> {
-                AppLogger.i(TAG, "Tile decide() -> $decision for ${device.productName}")
-                try {
-                    UsbUnlockService.startForDevice(this, device)
-                    tile.state = Tile.STATE_ACTIVE
-                    tile.label = getString(R.string.tile_applied)
-                    tile.updateTile()
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "Tile failed to start UsbUnlockService: ${e.message}", e)
-                }
-            }
-            com.wrick.DacVolumeFix.usb.WriteMode.NeedPermission -> {
-                AppLogger.i(TAG, "Tile decide() -> NeedPermission. Launching MainActivity.")
-                val launchIntent = Intent(this, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
-                }
-                val pendingIntent = PendingIntent.getActivity(
-                    this,
-                    0,
-                    launchIntent,
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                    } else {
-                        PendingIntent.FLAG_UPDATE_CURRENT
-                    }
-                )
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startActivityAndCollapse(pendingIntent)
-                } else {
-                    @Suppress("DEPRECATION")
-                    startActivityAndCollapse(launchIntent)
-                }
-            }
-            com.wrick.DacVolumeFix.usb.WriteMode.Unsupported,
-            com.wrick.DacVolumeFix.usb.WriteMode.Defer,
-            com.wrick.DacVolumeFix.usb.WriteMode.Stop -> {
-                AppLogger.i(TAG, "Tile decide() -> $decision for ${device.productName}")
-            }
+        try {
+            UsbUnlockService.startForDevice(this, device)
+            tile.state = Tile.STATE_ACTIVE
+            tile.label = getString(R.string.tile_applied)
+            tile.updateTile()
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Tile failed to start UsbUnlockService: ${e.message}", e)
         }
     }
 }

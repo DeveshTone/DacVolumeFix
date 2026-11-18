@@ -3,6 +3,7 @@ package com.wrick.DacVolumeFix.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -22,6 +23,8 @@ import androidx.core.content.ContextCompat
 import com.wrick.DacVolumeFix.R
 import com.wrick.DacVolumeFix.data.DacRepository
 import com.wrick.DacVolumeFix.data.DeviceStatus
+import com.wrick.DacVolumeFix.ui.MainActivity
+import com.wrick.DacVolumeFix.ui.UsbTrampolineActivity
 import com.wrick.DacVolumeFix.usb.AudioState
 import com.wrick.DacVolumeFix.usb.DacVolumeEngine
 import com.wrick.DacVolumeFix.usb.UnlockResult
@@ -51,7 +54,11 @@ class UsbUnlockService : Service() {
     private var reApplyCount = 0
     private var reApplyJob: Job? = null
 
-    // F3: Stored successful target values
+    // B1: Store target volume in a field and update on every successful apply
+    @Volatile
+    private var activeTargetDb: Int? = null
+
+    // F3: Stored successful target hardware address
     private var targetFeatureUnitId: Int? = null
     private var targetInterfaceNumber: Int? = null
     private var targetChannel: Int? = null
@@ -76,14 +83,17 @@ class UsbUnlockService : Service() {
     companion object {
         private const val TAG = "UsbUnlockService"
         const val CHANNEL_ID = "dac_volume_unlock_channel"
-        const val ONGOING_NOTIFICATION_ID = 1001
-        const val COMPLETED_NOTIFICATION_ID = 1002
+
+        // B4: One single notification ID for the whole service lifetime
+        const val NOTIFICATION_ID = 1001
+        const val ONGOING_NOTIFICATION_ID = NOTIFICATION_ID
+        const val COMPLETED_NOTIFICATION_ID = NOTIFICATION_ID
 
         const val ACTION_UNLOCK = "com.wrick.DacVolumeFix.ACTION_UNLOCK"
         const val ACTION_UNLOCK_COMPLETED = "com.wrick.DacVolumeFix.ACTION_UNLOCK_COMPLETED"
         const val EXTRA_TARGET_DB = "extra_target_db"
 
-        // Debounce tracking: minimum 1000ms gap between events for the same VID/PID
+        // Debounce tracking: minimum 1000ms gap between duplicate events for the same VID/PID
         @Volatile
         private var lastVid = -1
         @Volatile
@@ -129,7 +139,6 @@ class UsbUnlockService : Service() {
             intent?.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
         } ?: findConnectedAudioDevice(usbManager)
 
-        // F6: device == null -> cleanupAndStop()
         if (device == null) {
             AppLogger.w(TAG, "No USB audio device available at service start. Cleaning up and stopping.")
             cleanupAndStop()
@@ -139,27 +148,29 @@ class UsbUnlockService : Service() {
         activeDevice = device
         val deviceName = device.productName?.takeIf { it.isNotBlank() } ?: "USB-C Audio Adapter"
 
-        val initialNotification = buildOngoingNotification("Unlocking $deviceName...")
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    ONGOING_NOTIFICATION_ID,
-                    initialNotification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
-            } else {
-                startForeground(ONGOING_NOTIFICATION_ID, initialNotification)
-            }
-        } else {
-            startForeground(ONGOING_NOTIFICATION_ID, initialNotification)
-        }
+        val initialNotification = buildNotification(
+            title = "DacVolumeFix",
+            text = "Unlocking $deviceName...",
+            contentIntent = makeMainPendingIntent(),
+            ongoing = true
+        )
+        updateForegroundNotification(initialNotification)
 
         serviceScope.launch {
             try {
                 handleUnlock(usbManager, device, intent)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Unlock operation failed: ${e.message}", e)
+                val targetVolumeDb = activeTargetDb ?: 0
+                finishWithStatus(
+                    device = device,
+                    targetVolumeDb = targetVolumeDb,
+                    status = DeviceStatus.Failed,
+                    decisionName = "Exception",
+                    reason = e.message ?: "Unknown error",
+                    title = "DAC Volume Unlock Failed",
+                    text = "${device.productName ?: "USB Device"}: ${e.message}"
+                )
             }
         }
 
@@ -173,15 +184,6 @@ class UsbUnlockService : Service() {
             return
         }
 
-        val now = System.currentTimeMillis()
-        if (device.vendorId == lastVid && device.productId == lastPid && (now - lastUnlockTimeMs) < 1000L) {
-            AppLogger.i(TAG, "Debounce: Skipping duplicate unlock for VID: ${device.vendorId}, PID: ${device.productId}")
-            return
-        }
-        lastVid = device.vendorId
-        lastPid = device.productId
-        lastUnlockTimeMs = now
-
         val specifiedDb = intent?.getIntExtra(EXTRA_TARGET_DB, Integer.MIN_VALUE)
         val targetVolumeDb = if (specifiedDb != null && specifiedDb != Integer.MIN_VALUE) {
             specifiedDb
@@ -189,28 +191,121 @@ class UsbUnlockService : Service() {
             repository.getTargetVolume(device.vendorId, device.productId)
         }
 
+        val now = System.currentTimeMillis()
+        if (device.vendorId == lastVid && device.productId == lastPid && (now - lastUnlockTimeMs) < 1000L) {
+            if (repository.getDeviceStatus(device.vendorId, device.productId) == DeviceStatus.Applied) {
+                AppLogger.i(TAG, "Debounce: Skipping duplicate unlock for VID: ${device.vendorId}, PID: ${device.productId}")
+                sendCompletedBroadcast(device, targetVolumeDb)
+                return
+            }
+        }
+        lastVid = device.vendorId
+        lastPid = device.productId
+        lastUnlockTimeMs = now
+
         // Settling guard: 200ms delay to allow snd-usb-audio handshake to settle
         delay(200L)
 
-        // F4: Parse descriptors to determine actual hasVolumeFeatureUnit (delete hardcoded true)
-        val hasPermission = usbManager.hasPermission(device)
-        val rawDescriptors = if (hasPermission) {
-            try {
-                val conn = usbManager.openDevice(device)
-                val raw = conn?.rawDescriptors
-                try { conn?.close() } catch (_: Exception) {}
-                raw
-            } catch (_: Exception) { null }
-        } else {
+        // B2: Check USB permission first
+        if (!usbManager.hasPermission(device)) {
+            AppLogger.w(TAG, "No USB permission for ${device.productName}")
+            val permIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
+            }
+            val permPendingIntent = PendingIntent.getActivity(
+                this,
+                0,
+                permIntent,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+            )
+            finishWithStatus(
+                device = device,
+                targetVolumeDb = targetVolumeDb,
+                status = DeviceStatus.NoPermission,
+                decisionName = WriteMode.NeedPermission.name,
+                reason = "No USB permission granted",
+                title = "USB Permission Required",
+                text = getString(R.string.notification_tap_allow_usb),
+                contentIntent = permPendingIntent
+            )
+            return
+        }
+
+        // B3: Open device to read descriptors. If openDevice returns null, treat as Blocked, NOT Unsupported!
+        val conn = try {
+            usbManager.openDevice(device)
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "openDevice exception: ${e.message}", e)
             null
         }
-        val hasVolumeFu = UsbDescriptorParser.hasVolumeFeatureUnits(rawDescriptors)
 
-        // Evaluate decide() before proceeding
+        if (conn == null) {
+            AppLogger.w(TAG, "openDevice returned null for ${device.productName} -> treating as Blocked")
+            finishWithStatus(
+                device = device,
+                targetVolumeDb = targetVolumeDb,
+                status = DeviceStatus.Blocked,
+                decisionName = "Blocked",
+                reason = "openDevice returned null (exclusive lock by other app/audio server)",
+                title = "DAC Connection Blocked",
+                text = getString(R.string.notification_connection_blocked),
+                contentIntent = makeMainPendingIntent(),
+                detailsIntent = makeDiagnosticsPendingIntent(),
+                retryIntent = makeRetryPendingIntent(device, targetVolumeDb)
+            )
+            return
+        }
+
+        val rawDescriptors = conn.rawDescriptors
+        try {
+            conn.close()
+        } catch (_: Exception) {}
+
+        // Parse Feature Units
+        val parsedFeatureUnits = UsbDescriptorParser.findAudioFeatureUnits(rawDescriptors)
+        if (parsedFeatureUnits.isEmpty()) {
+            AppLogger.w(TAG, "No Feature Unit found in descriptors for ${device.productName} -> Unsupported")
+            finishWithStatus(
+                device = device,
+                targetVolumeDb = targetVolumeDb,
+                status = DeviceStatus.Unsupported,
+                decisionName = WriteMode.Unsupported.name,
+                reason = "No Feature Unit found in descriptors",
+                title = "DAC Unsupported",
+                text = getString(R.string.notification_no_hardware_volume),
+                contentIntent = makeMainPendingIntent(),
+                detailsIntent = makeDiagnosticsPendingIntent()
+            )
+            return
+        }
+
+        val unitsWithVolume = parsedFeatureUnits.filter { it.volumeChannels.isNotEmpty() }
+        if (unitsWithVolume.isEmpty()) {
+            AppLogger.w(TAG, "Feature Units present but lack volume controls -> Unsupported")
+            finishWithStatus(
+                device = device,
+                targetVolumeDb = targetVolumeDb,
+                status = DeviceStatus.Unsupported,
+                decisionName = WriteMode.Unsupported.name,
+                reason = "Feature Unit found but lacks volume control bits",
+                title = "DAC Unsupported",
+                text = getString(R.string.notification_fu_no_volume),
+                contentIntent = makeMainPendingIntent(),
+                detailsIntent = makeDiagnosticsPendingIntent()
+            )
+            return
+        }
+
+        // Feature unit with volume confirmed
         val audioState = getAudioState()
         val decision = decide(
-            hasPermission = hasPermission,
-            hasVolumeFeatureUnit = hasVolumeFu,
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
             deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId),
             quietWriteResult = null,
             audioState = audioState
@@ -220,19 +315,28 @@ class UsbUnlockService : Service() {
             device.vendorId,
             device.productId,
             decision.name,
-            "Initial decide: perm=$hasPermission, volumeFU=$hasVolumeFu, audioState=$audioState"
+            "Initial decide: volumeFU=true, audioState=$audioState"
         )
         AppLogger.i(TAG, "decide() returned $decision for ${device.productName}")
 
-        // F6: Defer -> one retry when call/alarm ends and notification
+        // B2: Defer -> status stays Unknown/Blocked, notification "call/alarm active, will apply after", send broadcast
         if (decision == WriteMode.Defer) {
             AppLogger.i(TAG, "Call or alarm active. Deferring volume write until idle.")
             handleDeferred(device, targetVolumeDb)
             return
         }
 
-        if (decision == WriteMode.NeedPermission || decision == WriteMode.Unsupported || decision == WriteMode.Stop) {
-            AppLogger.i(TAG, "decide() -> $decision. Stopping unlock execution.")
+        if (decision == WriteMode.Stop) {
+            AppLogger.i(TAG, "decide() -> Stop. Exiting unlock.")
+            finishWithStatus(
+                device = device,
+                targetVolumeDb = targetVolumeDb,
+                status = DeviceStatus.Failed,
+                decisionName = WriteMode.Stop.name,
+                reason = "Fatal error condition in decide()",
+                title = "DAC Volume Unlock Stopped",
+                text = "DAC Volume unlock was stopped due to fatal state"
+            )
             return
         }
 
@@ -250,6 +354,7 @@ class UsbUnlockService : Service() {
             }
 
             if (result != null && result.success) {
+                activeTargetDb = result.appliedVolumeDb
                 targetFeatureUnitId = result.featureUnitId
                 targetInterfaceNumber = result.interfaceNumber
                 targetChannel = result.channel
@@ -263,8 +368,8 @@ class UsbUnlockService : Service() {
                 // F2: Callers must pass quietWriteResult=false after a failed quiet attempt
                 val secondAudioState = getAudioState()
                 val secondDecision = decide(
-                    hasPermission = hasPermission,
-                    hasVolumeFeatureUnit = hasVolumeFu,
+                    hasPermission = true,
+                    hasVolumeFeatureUnit = true,
                     deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId),
                     quietWriteResult = false,
                     audioState = secondAudioState
@@ -291,6 +396,7 @@ class UsbUnlockService : Service() {
                         null
                     }
                     if (result != null && result.success) {
+                        activeTargetDb = result.appliedVolumeDb
                         targetFeatureUnitId = result.featureUnitId
                         targetInterfaceNumber = result.interfaceNumber
                         targetChannel = result.channel
@@ -307,6 +413,7 @@ class UsbUnlockService : Service() {
                 null
             }
             if (result != null && result.success) {
+                activeTargetDb = result.appliedVolumeDb
                 targetFeatureUnitId = result.featureUnitId
                 targetInterfaceNumber = result.interfaceNumber
                 targetChannel = result.channel
@@ -327,15 +434,6 @@ class UsbUnlockService : Service() {
             message = "Unlock operation failed or was rejected by DAC"
         )
 
-        repository.setDeviceStatus(device.vendorId, device.productId, finalResult.status)
-
-        val completedIntent = Intent(ACTION_UNLOCK_COMPLETED).apply {
-            setPackage(packageName)
-            putExtra(UsbManager.EXTRA_DEVICE, device)
-            putExtra(EXTRA_TARGET_DB, targetVolumeDb)
-        }
-        sendBroadcast(completedIntent)
-
         val title = if (finalResult.success) {
             if (finalResult.appliedVolumeDb == 0) "Volume Unlocked — 0 dB Full Output" else "Volume Unlocked — ${finalResult.appliedVolumeDb} dB"
         } else {
@@ -348,105 +446,83 @@ class UsbUnlockService : Service() {
             "${finalResult.deviceName}: ${finalResult.message}"
         }
 
-        val contentIntent = android.app.PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, com.wrick.DacVolumeFix.ui.MainActivity::class.java),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            } else {
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            }
+        finishWithStatus(
+            device = device,
+            targetVolumeDb = targetVolumeDb,
+            status = finalResult.status,
+            decisionName = if (finalResult.success) "Applied" else "Failed",
+            reason = finalResult.message,
+            title = title,
+            text = text,
+            contentIntent = makeMainPendingIntent(),
+            detailsIntent = makeDiagnosticsPendingIntent(),
+            retryIntent = if (!finalResult.success) makeRetryPendingIntent(device, targetVolumeDb) else null
         )
 
-        val detailsIntent = Intent(this, com.wrick.DacVolumeFix.ui.MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("extra_navigate_to", "diagnostics")
+        if (finalResult.success) {
+            // Setup audio playback callback for Issue #1 drift monitoring (D-5, B1, F3)
+            setupPlaybackCallback(device)
         }
-        val detailsPendingIntent = android.app.PendingIntent.getActivity(
-            this,
-            1,
-            detailsIntent,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            } else {
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            }
+    }
+
+    /**
+     * B2 & B4: Centralized exit completion helper.
+     * Updates repository status, sends ACTION_UNLOCK_COMPLETED broadcast,
+     * and updates foreground notification using NOTIFICATION_ID (1001).
+     */
+    private fun finishWithStatus(
+        device: UsbDevice,
+        targetVolumeDb: Int,
+        status: DeviceStatus,
+        decisionName: String,
+        reason: String,
+        title: String,
+        text: String,
+        contentIntent: PendingIntent = makeMainPendingIntent(),
+        detailsIntent: PendingIntent? = null,
+        retryIntent: PendingIntent? = null
+    ) {
+        repository.setDeviceStatus(device.vendorId, device.productId, status)
+        repository.setLastDecision(device.vendorId, device.productId, decisionName, reason)
+        sendCompletedBroadcast(device, targetVolumeDb)
+
+        val notif = buildNotification(
+            title = title,
+            text = text,
+            contentIntent = contentIntent,
+            detailsIntent = detailsIntent,
+            retryIntent = retryIntent,
+            ongoing = false
         )
+        updateForegroundNotification(notif)
+        AppLogger.i(TAG, "finishWithStatus: [$status] $title — $text")
+    }
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setSmallIcon(R.drawable.ic_notification_dac)
-            .setContentIntent(contentIntent)
-            .addAction(0, "Details", detailsPendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(false)
-            .setAutoCancel(true)
-
-        if (!finalResult.success) {
-            val retryIntent = Intent(this, UsbUnlockService::class.java).apply {
-                action = ACTION_UNLOCK
-                putExtra(UsbManager.EXTRA_DEVICE, device)
-                putExtra(EXTRA_TARGET_DB, targetVolumeDb)
-            }
-            val retryPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                android.app.PendingIntent.getForegroundService(
-                    this,
-                    2,
-                    retryIntent,
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
-                    } else {
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
-                    }
-                )
-            } else {
-                android.app.PendingIntent.getService(
-                    this,
-                    2,
-                    retryIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT
-                )
-            }
-            builder.addAction(0, "Retry", retryPendingIntent)
+    private fun sendCompletedBroadcast(device: UsbDevice, targetVolumeDb: Int) {
+        val completedIntent = Intent(ACTION_UNLOCK_COMPLETED).apply {
+            setPackage(packageName)
+            putExtra(UsbManager.EXTRA_DEVICE, device)
+            putExtra(EXTRA_TARGET_DB, targetVolumeDb)
         }
-
-        // F6: Cancel ongoing notification 1001 when posting 1002
-        notificationManager.cancel(ONGOING_NOTIFICATION_ID)
-        notificationManager.notify(COMPLETED_NOTIFICATION_ID, builder.build())
-        AppLogger.i(TAG, "Unlock outcome: ${finalResult.message}")
-
-        // Setup audio playback callback for Issue #1 drift monitoring (D-5, F3)
-        setupPlaybackCallback(device, targetVolumeDb)
+        sendBroadcast(completedIntent)
     }
 
     private fun handleDeferred(device: UsbDevice, targetVolumeDb: Int) {
-        val contentIntent = android.app.PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, com.wrick.DacVolumeFix.ui.MainActivity::class.java),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            } else {
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            }
+        val currentStatus = repository.getDeviceStatus(device.vendorId, device.productId)
+        val deferStatus = if (currentStatus == DeviceStatus.Unknown) DeviceStatus.Blocked else currentStatus
+
+        finishWithStatus(
+            device = device,
+            targetVolumeDb = targetVolumeDb,
+            status = deferStatus,
+            decisionName = WriteMode.Defer.name,
+            reason = "Call or alarm active — deferring volume write",
+            title = "DacVolumeFix",
+            text = getString(R.string.notification_deferred_desc),
+            contentIntent = makeMainPendingIntent()
         )
 
-        val deferredNotification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("DacVolumeFix")
-            .setContentText(getString(R.string.notification_deferred_desc))
-            .setSmallIcon(R.drawable.ic_notification_dac)
-            .setContentIntent(contentIntent)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(false)
-            .setAutoCancel(true)
-            .build()
-
-        notificationManager.cancel(ONGOING_NOTIFICATION_ID)
-        notificationManager.notify(COMPLETED_NOTIFICATION_ID, deferredNotification)
-
-        // F6: One retry when call/alarm ends
+        // Launch one retry when call/alarm ends
         serviceScope.launch {
             while (true) {
                 delay(2000L)
@@ -462,7 +538,11 @@ class UsbUnlockService : Service() {
         }
     }
 
-    private fun setupPlaybackCallback(device: UsbDevice, targetVolumeDb: Int) {
+    /**
+     * B1: setupPlaybackCallback does NOT capture targetVolumeDb by value!
+     * It reads activeTargetDb dynamically on every invocation.
+     */
+    private fun setupPlaybackCallback(device: UsbDevice) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (playbackCallback != null) return
 
@@ -478,29 +558,31 @@ class UsbUnlockService : Service() {
                 reApplyJob = serviceScope.launch {
                     delay(1000L) // 1s debounce (D-5)
                     val dev = activeDevice ?: return@launch
+                    val currentTargetDb = activeTargetDb ?: return@launch
+
                     val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
                     if (!usbManager.hasPermission(dev)) return@launch
 
                     val conn = try { usbManager.openDevice(dev) } catch (e: Exception) { null } ?: return@launch
                     try {
-                        // F3: Use stored unitId/interfaceNumber/channel instead of (2, 0, 1)
                         val unitId = targetFeatureUnitId ?: 2
                         val intfNum = targetInterfaceNumber ?: 0
                         val ch = targetChannel ?: 1
                         val currentVal = DacVolumeEngine.readChannelVolume(conn, unitId, intfNum, ch)
 
-                        // F3: Skip re-apply when the read is null
                         if (currentVal == null) {
                             AppLogger.d(TAG, "Playback callback: readChannelVolume returned null. Skipping re-apply.")
                             return@launch
                         }
 
-                        val expected = (targetVolumeDb * 256).toShort().toInt()
+                        val expected = (currentTargetDb * 256).toShort().toInt()
                         if (abs(currentVal - expected) > 256) {
                             reApplyCount++
-                            AppLogger.i(TAG, "Playback started and volume drifted (read: $currentVal, target: $expected). Automatic re-apply #$reApplyCount/3.")
-                            // F3: Call unlockDac with ApplyQuiet from the playback callback; never ApplyLoud.
-                            DacVolumeEngine.unlockDac(usbManager, dev, targetVolumeDb, mode = WriteMode.ApplyQuiet)
+                            AppLogger.i(TAG, "Playback started and volume drifted (read: $currentVal, target: $expected). Automatic re-apply #$reApplyCount/3 to $currentTargetDb dB.")
+                            val applyRes = DacVolumeEngine.unlockDac(usbManager, dev, currentTargetDb, mode = WriteMode.ApplyQuiet)
+                            if (applyRes.success) {
+                                activeTargetDb = applyRes.appliedVolumeDb
+                            }
                         }
                     } finally {
                         try { conn.close() } catch (_: Exception) {}
@@ -564,14 +646,103 @@ class UsbUnlockService : Service() {
         }
     }
 
-    private fun buildOngoingNotification(contentText: String): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("DacVolumeFix")
-            .setContentText(contentText)
+    private fun buildNotification(
+        title: String,
+        text: String,
+        contentIntent: PendingIntent,
+        detailsIntent: PendingIntent? = null,
+        retryIntent: PendingIntent? = null,
+        ongoing: Boolean = false
+    ): Notification {
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
             .setSmallIcon(R.drawable.ic_notification_dac)
+            .setContentIntent(contentIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(true)
-            .build()
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
+
+        detailsIntent?.let {
+            builder.addAction(0, "Details", it)
+        }
+        retryIntent?.let {
+            builder.addAction(0, "Retry", it)
+        }
+        return builder.build()
+    }
+
+    private fun updateForegroundNotification(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun makeMainPendingIntent(): PendingIntent {
+        return PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+        )
+    }
+
+    private fun makeDiagnosticsPendingIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("extra_navigate_to", "diagnostics")
+        }
+        return PendingIntent.getActivity(
+            this,
+            1,
+            intent,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+        )
+    }
+
+    private fun makeRetryPendingIntent(device: UsbDevice, targetVolumeDb: Int): PendingIntent {
+        val retryIntent = Intent(this, UsbUnlockService::class.java).apply {
+            action = ACTION_UNLOCK
+            putExtra(UsbManager.EXTRA_DEVICE, device)
+            putExtra(EXTRA_TARGET_DB, targetVolumeDb)
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                2,
+                retryIntent,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                2,
+                retryIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT
+            )
+        }
     }
 
     private fun cleanupAndStop() {

@@ -43,41 +43,39 @@ class ApplyReceiver : BroadcastReceiver() {
 
         val repository = com.wrick.DacVolumeFix.data.DacRepository(context)
         val hasPerm = usbManager.hasPermission(device)
-        val rawDesc = if (hasPerm) {
-            try {
-                val conn = usbManager.openDevice(device)
-                val raw = conn?.rawDescriptors
-                try { conn?.close() } catch (_: Exception) {}
-                raw
-            } catch (_: Exception) { null }
-        } else {
-            null
+        if (!hasPerm) {
+            AppLogger.w(TAG, "ACTION_APPLY: No permission for ${device.productName}")
+            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.NoPermission)
+            return
         }
+
+        // B3: Do not derive hasVolumeFeatureUnit from a failed openDevice.
+        val conn = try { usbManager.openDevice(device) } catch (_: Exception) { null }
+        if (conn == null) {
+            AppLogger.w(TAG, "ACTION_APPLY: openDevice returned null -> Blocked. Starting UsbUnlockService.")
+            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Blocked)
+            try {
+                UsbUnlockService.startForDevice(context, device)
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "ACTION_APPLY failed to start service: ${e.message}", e)
+            }
+            return
+        }
+
+        val rawDesc = conn.rawDescriptors
+        try { conn.close() } catch (_: Exception) {}
         val hasVolumeFu = com.wrick.DacVolumeFix.usb.UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
 
-        val decision = com.wrick.DacVolumeFix.usb.decide(
-            hasPermission = hasPerm,
-            hasVolumeFeatureUnit = hasVolumeFu,
-            deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
-        )
+        if (!hasVolumeFu) {
+            AppLogger.w(TAG, "ACTION_APPLY: Device lacks volume FU -> Unsupported.")
+            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Unsupported)
+            return
+        }
 
-        when (decision) {
-            com.wrick.DacVolumeFix.usb.WriteMode.ApplyQuiet,
-            com.wrick.DacVolumeFix.usb.WriteMode.ApplyLoud,
-            com.wrick.DacVolumeFix.usb.WriteMode.DoneAlready -> {
-                AppLogger.i(TAG, "ACTION_APPLY decide() -> $decision for ${device.productName}")
-                try {
-                    UsbUnlockService.startForDevice(context, device)
-                } catch (e: Exception) {
-                    AppLogger.e(TAG, "ACTION_APPLY failed to start service: ${e.message}", e)
-                }
-            }
-            com.wrick.DacVolumeFix.usb.WriteMode.NeedPermission,
-            com.wrick.DacVolumeFix.usb.WriteMode.Unsupported,
-            com.wrick.DacVolumeFix.usb.WriteMode.Defer,
-            com.wrick.DacVolumeFix.usb.WriteMode.Stop -> {
-                AppLogger.w(TAG, "ACTION_APPLY decide() -> $decision for ${device.productName}")
-            }
+        try {
+            UsbUnlockService.startForDevice(context, device)
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "ACTION_APPLY failed to start service: ${e.message}", e)
         }
     }
 }

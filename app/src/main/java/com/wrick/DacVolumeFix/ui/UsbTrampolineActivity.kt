@@ -61,48 +61,56 @@ class UsbTrampolineActivity : Activity() {
                 if (repository.isAutoApplyEnabled) {
                     val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
                     val hasPerm = usbManager.hasPermission(device)
-                    val rawDesc = if (hasPerm) {
-                        try {
-                            val conn = usbManager.openDevice(device)
-                            val raw = conn?.rawDescriptors
-                            try { conn?.close() } catch (_: Exception) {}
-                            raw
-                        } catch (_: Exception) { null }
+                    if (!hasPerm) {
+                        AppLogger.i(TAG, "NeedPermission for ${device.productName}. Dispatching to MainActivity.")
+                        launchMainActivityForPermission(device)
                     } else {
-                        null
-                    }
-                    val hasVolumeFu = com.wrick.DacVolumeFix.usb.UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
-
-                    val decision = com.wrick.DacVolumeFix.usb.decide(
-                        hasPermission = hasPerm,
-                        hasVolumeFeatureUnit = hasVolumeFu,
-                        deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
-                    )
-
-                    when (decision) {
-                        com.wrick.DacVolumeFix.usb.WriteMode.NeedPermission -> {
-                            AppLogger.i(TAG, "decide() -> NeedPermission for ${device.productName}. Dispatching to MainActivity.")
-                            launchMainActivityForPermission(device)
-                        }
-                        com.wrick.DacVolumeFix.usb.WriteMode.Unsupported -> {
-                            AppLogger.i(TAG, "decide() -> Unsupported for ${device.productName}")
-                        }
-                        com.wrick.DacVolumeFix.usb.WriteMode.DoneAlready -> {
-                            AppLogger.i(TAG, "decide() -> DoneAlready for ${device.productName}")
-                        }
-                        com.wrick.DacVolumeFix.usb.WriteMode.ApplyQuiet,
-                        com.wrick.DacVolumeFix.usb.WriteMode.ApplyLoud -> {
+                        val conn = try { usbManager.openDevice(device) } catch (_: Exception) { null }
+                        if (conn == null) {
+                            AppLogger.w(TAG, "openDevice returned null for ${device.productName} -> Blocked")
+                            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Blocked)
                             try {
-                                AppLogger.i(TAG, "decide() -> $decision. Starting UsbUnlockService for ${device.productName}")
                                 UsbUnlockService.startForDevice(this, device)
                             } catch (e: Exception) {
                                 AppLogger.e(TAG, "Foreground service start failed: ${e.message}", e)
                                 postFallbackNotification(device)
                             }
-                        }
-                        com.wrick.DacVolumeFix.usb.WriteMode.Defer,
-                        com.wrick.DacVolumeFix.usb.WriteMode.Stop -> {
-                            AppLogger.i(TAG, "decide() -> $decision for ${device.productName}")
+                        } else {
+                            val rawDesc = conn.rawDescriptors
+                            try { conn.close() } catch (_: Exception) {}
+                            val hasVolumeFu = com.wrick.DacVolumeFix.usb.UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
+
+                            val decision = com.wrick.DacVolumeFix.usb.decide(
+                                hasPermission = true,
+                                hasVolumeFeatureUnit = hasVolumeFu,
+                                deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
+                            )
+
+                            when (decision) {
+                                com.wrick.DacVolumeFix.usb.WriteMode.NeedPermission -> {
+                                    AppLogger.i(TAG, "decide() -> NeedPermission for ${device.productName}. Dispatching to MainActivity.")
+                                    launchMainActivityForPermission(device)
+                                }
+                                com.wrick.DacVolumeFix.usb.WriteMode.Unsupported -> {
+                                    AppLogger.i(TAG, "decide() -> Unsupported for ${device.productName}")
+                                    repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Unsupported)
+                                }
+                                com.wrick.DacVolumeFix.usb.WriteMode.DoneAlready -> {
+                                    AppLogger.i(TAG, "decide() -> DoneAlready for ${device.productName}")
+                                }
+                                com.wrick.DacVolumeFix.usb.WriteMode.ApplyQuiet,
+                                com.wrick.DacVolumeFix.usb.WriteMode.ApplyLoud,
+                                com.wrick.DacVolumeFix.usb.WriteMode.Defer,
+                                com.wrick.DacVolumeFix.usb.WriteMode.Stop -> {
+                                    try {
+                                        AppLogger.i(TAG, "decide() -> $decision. Starting UsbUnlockService for ${device.productName}")
+                                        UsbUnlockService.startForDevice(this, device)
+                                    } catch (e: Exception) {
+                                        AppLogger.e(TAG, "Foreground service start failed: ${e.message}", e)
+                                        postFallbackNotification(device)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
