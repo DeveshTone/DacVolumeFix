@@ -48,7 +48,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -276,6 +278,80 @@ fun DiagnosticsScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Hardware DAC Self-Test Card (Debug Only)
+            if (BuildConfig.DEBUG) {
+                item {
+                    var testRunning by remember { mutableStateOf(false) }
+                    var testReport by remember { mutableStateOf<com.wrick.DacVolumeFix.usb.SelfTestReport?>(null) }
+                    val scope = rememberCoroutineScope()
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "HARDWARE SELF-TEST (DEBUG ONLY)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Executes full hardware verification: Enumerate -> Read initial volume -> Write -10 dB -> Verify read-back -> RESTORE original volume.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            val audioDev = connectedDevices.firstOrNull { dev ->
+                                (0 until dev.interfaceCount).any { i -> dev.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_AUDIO }
+                            }
+
+                            Button(
+                                onClick = {
+                                    if (audioDev != null) {
+                                        testRunning = true
+                                        scope.launch {
+                                            testReport = com.wrick.DacVolumeFix.usb.DacSelfTest.runSelfTest(usbManager, audioDev)
+                                            testRunning = false
+                                        }
+                                    }
+                                },
+                                enabled = !testRunning && audioDev != null,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(if (testRunning) "Running Self-Test..." else "Run Hardware Self-Test")
+                            }
+
+                            if (audioDev == null) {
+                                Text("Connect a USB DAC with granted permission to run self-test.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+
+                            testReport?.let { report ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Results: ${if (report.passed) "PASSED (All steps verified & restored)" else "FAILED"}",
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (report.passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                )
+                                report.steps.forEach { step ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(step.stepName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        Text(if (step.passed) "✓ PASS" else "✗ FAIL", color = if (step.passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Text(step.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
