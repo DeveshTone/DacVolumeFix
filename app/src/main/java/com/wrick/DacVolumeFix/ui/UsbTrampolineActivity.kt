@@ -60,17 +60,38 @@ class UsbTrampolineActivity : Activity() {
                 val repository = DacRepository(this)
                 if (repository.isAutoApplyEnabled) {
                     val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-                    if (usbManager.hasPermission(device)) {
-                        try {
-                            AppLogger.i(TAG, "Permission granted. Starting UsbUnlockService for ${device.productName}")
-                            UsbUnlockService.startForDevice(this, device)
-                        } catch (e: Exception) {
-                            AppLogger.e(TAG, "Foreground service start failed: ${e.message}", e)
-                            postFallbackNotification(device)
+                    val hasPerm = usbManager.hasPermission(device)
+                    val decision = com.wrick.DacVolumeFix.usb.decide(
+                        hasPermission = hasPerm,
+                        hasVolumeFeatureUnit = true,
+                        deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
+                    )
+
+                    when (decision) {
+                        com.wrick.DacVolumeFix.usb.WriteMode.NeedPermission -> {
+                            AppLogger.i(TAG, "decide() -> NeedPermission for ${device.productName}. Dispatching to MainActivity.")
+                            launchMainActivityForPermission(device)
                         }
-                    } else {
-                        AppLogger.i(TAG, "No USB permission for ${device.productName}. Dispatching to MainActivity.")
-                        launchMainActivityForPermission(device)
+                        com.wrick.DacVolumeFix.usb.WriteMode.Unsupported -> {
+                            AppLogger.i(TAG, "decide() -> Unsupported for ${device.productName}")
+                        }
+                        com.wrick.DacVolumeFix.usb.WriteMode.DoneAlready -> {
+                            AppLogger.i(TAG, "decide() -> DoneAlready for ${device.productName}")
+                        }
+                        com.wrick.DacVolumeFix.usb.WriteMode.ApplyQuiet,
+                        com.wrick.DacVolumeFix.usb.WriteMode.ApplyLoud -> {
+                            try {
+                                AppLogger.i(TAG, "decide() -> $decision. Starting UsbUnlockService for ${device.productName}")
+                                UsbUnlockService.startForDevice(this, device)
+                            } catch (e: Exception) {
+                                AppLogger.e(TAG, "Foreground service start failed: ${e.message}", e)
+                                postFallbackNotification(device)
+                            }
+                        }
+                        com.wrick.DacVolumeFix.usb.WriteMode.Defer,
+                        com.wrick.DacVolumeFix.usb.WriteMode.Stop -> {
+                            AppLogger.i(TAG, "decide() -> $decision for ${device.productName}")
+                        }
                     }
                 } else {
                     AppLogger.i(TAG, "Auto-apply disabled in preferences. Trampoline exiting without service trigger.")

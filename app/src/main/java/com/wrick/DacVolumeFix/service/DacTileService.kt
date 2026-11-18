@@ -10,6 +10,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.wrick.DacVolumeFix.R
+import com.wrick.DacVolumeFix.data.DacRepository
 import com.wrick.DacVolumeFix.ui.MainActivity
 import com.wrick.DacVolumeFix.ui.UsbTrampolineActivity
 import com.wrick.DacVolumeFix.util.AppLogger
@@ -77,38 +78,55 @@ class DacTileService : TileService() {
             return
         }
 
-        if (usbManager.hasPermission(device)) {
-            AppLogger.i(TAG, "Tile clicked. Starting UsbUnlockService for ${device.productName}")
-            try {
-                UsbUnlockService.startForDevice(this, device)
-                tile.state = Tile.STATE_ACTIVE
-                tile.label = getString(R.string.tile_applied)
-                tile.updateTile()
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "Tile failed to start UsbUnlockService: ${e.message}", e)
-            }
-        } else {
-            AppLogger.i(TAG, "Tile clicked but missing permission. Launching MainActivity.")
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
-            }
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                launchIntent,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
-            )
+        val repository = DacRepository(this)
+        val decision = com.wrick.DacVolumeFix.usb.decide(
+            hasPermission = usbManager.hasPermission(device),
+            hasVolumeFeatureUnit = true,
+            deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
+        )
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startActivityAndCollapse(pendingIntent)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(launchIntent)
+        when (decision) {
+            com.wrick.DacVolumeFix.usb.WriteMode.DoneAlready,
+            com.wrick.DacVolumeFix.usb.WriteMode.ApplyQuiet,
+            com.wrick.DacVolumeFix.usb.WriteMode.ApplyLoud -> {
+                AppLogger.i(TAG, "Tile decide() -> $decision for ${device.productName}")
+                try {
+                    UsbUnlockService.startForDevice(this, device)
+                    tile.state = Tile.STATE_ACTIVE
+                    tile.label = getString(R.string.tile_applied)
+                    tile.updateTile()
+                } catch (e: Exception) {
+                    AppLogger.e(TAG, "Tile failed to start UsbUnlockService: ${e.message}", e)
+                }
+            }
+            com.wrick.DacVolumeFix.usb.WriteMode.NeedPermission -> {
+                AppLogger.i(TAG, "Tile decide() -> NeedPermission. Launching MainActivity.")
+                val launchIntent = Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
+                }
+                val pendingIntent = PendingIntent.getActivity(
+                    this,
+                    0,
+                    launchIntent,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    } else {
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                )
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startActivityAndCollapse(pendingIntent)
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityAndCollapse(launchIntent)
+                }
+            }
+            com.wrick.DacVolumeFix.usb.WriteMode.Unsupported,
+            com.wrick.DacVolumeFix.usb.WriteMode.Defer,
+            com.wrick.DacVolumeFix.usb.WriteMode.Stop -> {
+                AppLogger.i(TAG, "Tile decide() -> $decision for ${device.productName}")
             }
         }
     }

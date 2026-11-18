@@ -41,15 +41,30 @@ class ApplyReceiver : BroadcastReceiver() {
             return
         }
 
-        if (usbManager.hasPermission(device)) {
-            AppLogger.i(TAG, "ACTION_APPLY: Permission confirmed. Starting UsbUnlockService for ${device.productName}")
-            try {
-                UsbUnlockService.startForDevice(context, device)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "ACTION_APPLY failed to start service: ${e.message}", e)
+        val repository = com.wrick.DacVolumeFix.data.DacRepository(context)
+        val decision = com.wrick.DacVolumeFix.usb.decide(
+            hasPermission = usbManager.hasPermission(device),
+            hasVolumeFeatureUnit = true,
+            deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
+        )
+
+        when (decision) {
+            com.wrick.DacVolumeFix.usb.WriteMode.ApplyQuiet,
+            com.wrick.DacVolumeFix.usb.WriteMode.ApplyLoud,
+            com.wrick.DacVolumeFix.usb.WriteMode.DoneAlready -> {
+                AppLogger.i(TAG, "ACTION_APPLY decide() -> $decision for ${device.productName}")
+                try {
+                    UsbUnlockService.startForDevice(context, device)
+                } catch (e: Exception) {
+                    AppLogger.e(TAG, "ACTION_APPLY failed to start service: ${e.message}", e)
+                }
             }
-        } else {
-            AppLogger.w(TAG, "ACTION_APPLY: No USB permission for ${device.productName}")
+            com.wrick.DacVolumeFix.usb.WriteMode.NeedPermission,
+            com.wrick.DacVolumeFix.usb.WriteMode.Unsupported,
+            com.wrick.DacVolumeFix.usb.WriteMode.Defer,
+            com.wrick.DacVolumeFix.usb.WriteMode.Stop -> {
+                AppLogger.w(TAG, "ACTION_APPLY decide() -> $decision for ${device.productName}")
+            }
         }
     }
 }
