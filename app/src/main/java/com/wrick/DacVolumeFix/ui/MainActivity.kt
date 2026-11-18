@@ -123,11 +123,11 @@ class MainActivity : ComponentActivity() {
         checkNotificationPermission()
         checkAudioPermission()
 
-        val repository = DacRepository(this)
-        if (!hasAudioPermission && !repository.hasPromptedAudioPermission) {
+        if (!hasAudioPermission) {
             showAudioRationaleDialog = true
-            repository.hasPromptedAudioPermission = true
         }
+
+        handlePermissionRequestIntent(intent)
 
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
@@ -292,6 +292,25 @@ class MainActivity : ComponentActivity() {
 
     private fun requestAudioPermission() {
         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePermissionRequestIntent(intent)
+    }
+
+    private fun handlePermissionRequestIntent(intent: Intent?) {
+        val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra<UsbDevice>(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE)
+        }
+        if (device != null && !usbManager.hasPermission(device)) {
+            AppLogger.i(TAG, "Prompting USB permission for ${device.productName}")
+            requestUsbPermission(device)
+        }
     }
 
     override fun onResume() {

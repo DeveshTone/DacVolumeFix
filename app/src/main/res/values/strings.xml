@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">DacVolumeFix</string>
+    <string name="notification_channel_name">DAC Volume Status</string>
+    <string name="notification_channel_desc">Shows status when USB DAC volume is applied</string>
+    <string name="notification_dac_detected_title">DAC detected</string>
+    <string name="notification_dac_detected_desc">Tap to apply volume</string>
 </resources>

@@ -115,11 +115,20 @@ object DacVolumeEngine {
                 }
             }
 
-            if (controlIntf == null && device.interfaceCount > 0) {
-                controlIntf = device.getInterface(0)
+            if (controlIntf == null) {
+                AppLogger.w(TAG, "No USB AudioControl interface (Class 1, Subclass 1) found on ${device.productName}")
+                return UnlockResult(
+                    success = false,
+                    deviceName = deviceName,
+                    vendorId = vid,
+                    productId = pid,
+                    appliedVolumeDb = targetVolumeDb,
+                    featureUnitId = null,
+                    message = "No USB AudioControl interface found on device"
+                )
             }
 
-            val controlIntfId = controlIntf?.id ?: 0
+            val controlIntfId = controlIntf.id
             AppLogger.i(TAG, "Targeting AudioControl Interface #$controlIntfId")
 
             // Parse Feature Units dynamically from descriptors or fallback to 0x02 for Apple DAC

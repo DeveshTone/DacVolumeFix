@@ -231,7 +231,8 @@ class UsbUnlockService : Service() {
                 }
             }
         }
-        return devices.firstOrNull()
+        AppLogger.w(TAG, "No USB audio device found among ${devices.size} connected device(s)")
+        return null
     }
 
     private fun createNotificationChannel() {
