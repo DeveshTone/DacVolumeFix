@@ -228,6 +228,17 @@ fun DiagnosticsScreen(
                             connectedDevices.forEach { dev ->
                                 val hasPerm = usbManager.hasPermission(dev)
                                 val status = repository.getDeviceStatus(dev.vendorId, dev.productId)
+                                val lastDecision = repository.getLastDecision(dev.vendorId, dev.productId)
+                                val rawDescriptorHex = if (hasPerm) {
+                                    try {
+                                        val conn = usbManager.openDevice(dev)
+                                        val raw = conn?.rawDescriptors
+                                        try { conn?.close() } catch (_: Exception) {}
+                                        raw?.joinToString("") { "%02X".format(it) }?.take(4096)
+                                    } catch (_: Exception) { null }
+                                } else {
+                                    null
+                                }
                                 var hasPlayback = false
                                 val interfaceDetails = mutableListOf<String>()
 
@@ -269,6 +280,14 @@ fun DiagnosticsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
+                                        if (lastDecision != null) {
+                                            Text(
+                                                text = "Last Decision: ${lastDecision.first} (${lastDecision.second})",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.tertiary
+                                            )
+                                        }
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = interfaceDetails.joinToString("\n"),
@@ -277,6 +296,21 @@ fun DiagnosticsScreen(
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (!rawDescriptorHex.isNullOrEmpty()) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "Raw Descriptors Hex (${rawDescriptorHex.length} chars):",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = rawDescriptorHex,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }

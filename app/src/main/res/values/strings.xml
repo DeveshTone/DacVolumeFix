@@ -4,6 +4,7 @@
     <string name="notification_channel_desc">Shows status when USB DAC volume is applied</string>
     <string name="notification_dac_detected_title">DAC detected</string>
     <string name="notification_dac_detected_desc">Tap to apply volume</string>
+    <string name="notification_deferred_desc">Call or alarm active — volume will apply when ended</string>
     <string name="tile_label">Apply DAC Volume</string>
     <string name="tile_no_dac">No DAC</string>
     <string name="tile_disconnected">Disconnected</string>

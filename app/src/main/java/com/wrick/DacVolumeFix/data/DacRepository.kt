@@ -77,6 +77,16 @@ class DacRepository(context: Context) {
         prefs.edit().putInt(volumeKey(vendorId, productId), volumeDb.coerceIn(-80, 0)).apply()
     }
 
+    fun getLastDecision(vendorId: Int, productId: Int): Pair<String, String>? {
+        val raw = prefs.getString("last_decision_${vendorId}_${productId}", null) ?: return null
+        val parts = raw.split("|", limit = 2)
+        return Pair(parts[0], if (parts.size > 1) parts[1] else "")
+    }
+
+    fun setLastDecision(vendorId: Int, productId: Int, decision: String, reason: String) {
+        prefs.edit().putString("last_decision_${vendorId}_${productId}", "$decision|$reason").apply()
+    }
+
     private fun volumeKey(vendorId: Int, productId: Int): String {
         return "${KEY_VOL_PREFIX}${vendorId}_${productId}"
     }

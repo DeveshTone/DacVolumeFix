@@ -55,9 +55,12 @@ class UsbDescriptorParserTest {
     }
 
     @Test
-    fun testUac2FeatureUnit_parsesDeclaredVolumeChannels() {
-        // UAC2 Feature Unit Descriptor with bControlSize = 4
-        // Length: 6 + (2 channels * 4) = 14
+    fun testUac2FeatureUnit_parsesDeclaredVolumeChannels_realLayout() {
+        // F5: Real UAC2 Feature Unit Descriptor layout:
+        // 5 header bytes (bLength, bDescriptorType 0x24, bDescriptorSubtype 0x06, bUnitID, bSourceID)
+        // followed by N * 4 bytes bmaControls (no bControlSize header field!)
+        // followed by 1 byte iFeature.
+        // For 2 channels (Master ch0 + Ch1): length = 5 + (2 * 4) + 1 = 14 bytes (0x0E).
         val syntheticUac2Descriptors = byteArrayOf(
             // Interface Descriptor: Class 1, Subclass 1, Protocol 0x20 (UAC2)
             0x09.toByte(), 0x04.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
@@ -65,15 +68,16 @@ class UsbDescriptorParserTest {
 
             // CS_INTERFACE Feature Unit Descriptor (UAC2)
             0x0E.toByte(), // bLength = 14
-            0x24.toByte(), // CS_INTERFACE
-            0x06.toByte(), // FEATURE_UNIT
+            0x24.toByte(), // bDescriptorType = CS_INTERFACE
+            0x06.toByte(), // bDescriptorSubtype = FEATURE_UNIT
             0x05.toByte(), // bUnitID = 5
             0x01.toByte(), // bSourceID = 1
-            0x04.toByte(), // bControlSize = 4 bytes
-            // bmaControls[0] (Master): 4 bytes, volume bit in byte 0
-            0x0C.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
-            // bmaControls[1] (Ch 1): 4 bytes, no volume
-            0x01.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte()
+            // bmaControls[0] (Master): 4 bytes, volume bit (0x02) set
+            0x02.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            // bmaControls[1] (Ch 1): 4 bytes, no volume control
+            0x01.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            // iFeature (1 byte at end)
+            0x00.toByte()
         )
 
         val units = UsbDescriptorParser.findAudioFeatureUnits(syntheticUac2Descriptors)
@@ -82,5 +86,42 @@ class UsbDescriptorParserTest {
         assertEquals(5, fu.unitId)
         assertEquals(true, fu.isUac2)
         assertEquals(listOf(0), fu.volumeChannels)
+    }
+
+    @Test
+    fun testUac1FeatureUnit_withControlSizeTwo() {
+        // F5: UAC1 Feature Unit Descriptor with bControlSize = 2:
+        // 6 header bytes (bLength, bDescriptorType 0x24, bDescriptorSubtype 0x06, bUnitID, bSourceID, bControlSize=2)
+        // followed by N * 2 bytes bmaControls
+        // followed by 1 byte iFeature.
+        // For 3 channels (Master ch0, Ch1, Ch2): length = 6 + (3 * 2) + 1 = 13 bytes (0x0D).
+        val syntheticUac1Size2Descriptors = byteArrayOf(
+            // Interface Descriptor: Class 1, Subclass 1, Protocol 0x00 (UAC1)
+            0x09.toByte(), 0x04.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            0x01.toByte(), 0x01.toByte(), 0x00.toByte(), 0x00.toByte(),
+
+            // CS_INTERFACE Feature Unit Descriptor
+            0x0D.toByte(), // bLength = 13
+            0x24.toByte(), // bDescriptorType = CS_INTERFACE
+            0x06.toByte(), // bDescriptorSubtype = FEATURE_UNIT
+            0x03.toByte(), // bUnitID = 3
+            0x01.toByte(), // bSourceID = 1
+            0x02.toByte(), // bControlSize = 2 bytes
+            // bmaControls[0] (Master): 2 bytes, volume bit (0x02) set
+            0x02.toByte(), 0x00.toByte(),
+            // bmaControls[1] (Ch 1): 2 bytes, volume bit (0x02) set
+            0x02.toByte(), 0x00.toByte(),
+            // bmaControls[2] (Ch 2): 2 bytes, no volume control
+            0x01.toByte(), 0x00.toByte(),
+            // iFeature (1 byte at end)
+            0x00.toByte()
+        )
+
+        val units = UsbDescriptorParser.findAudioFeatureUnits(syntheticUac1Size2Descriptors)
+        assertEquals(1, units.size)
+        val fu = units[0]
+        assertEquals(3, fu.unitId)
+        assertEquals(false, fu.isUac2)
+        assertEquals(listOf(0, 1), fu.volumeChannels)
     }
 }

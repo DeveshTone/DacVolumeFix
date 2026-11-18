@@ -25,6 +25,7 @@ import com.wrick.DacVolumeFix.data.DeviceStatus
 import com.wrick.DacVolumeFix.usb.AudioState
 import com.wrick.DacVolumeFix.usb.DacVolumeEngine
 import com.wrick.DacVolumeFix.usb.UnlockResult
+import com.wrick.DacVolumeFix.usb.UsbDescriptorParser
 import com.wrick.DacVolumeFix.usb.WriteMode
 import com.wrick.DacVolumeFix.usb.decide
 import com.wrick.DacVolumeFix.util.AppLogger
@@ -49,6 +50,11 @@ class UsbUnlockService : Service() {
     private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
     private var reApplyCount = 0
     private var reApplyJob: Job? = null
+
+    // F3: Stored successful target values
+    private var targetFeatureUnitId: Int? = null
+    private var targetInterfaceNumber: Int? = null
+    private var targetChannel: Int? = null
 
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -123,8 +129,15 @@ class UsbUnlockService : Service() {
             intent?.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
         } ?: findConnectedAudioDevice(usbManager)
 
+        // F6: device == null -> cleanupAndStop()
+        if (device == null) {
+            AppLogger.w(TAG, "No USB audio device available at service start. Cleaning up and stopping.")
+            cleanupAndStop()
+            return START_NOT_STICKY
+        }
+
         activeDevice = device
-        val deviceName = device?.productName?.takeIf { it.isNotBlank() } ?: "Apple USB-C Adapter"
+        val deviceName = device.productName?.takeIf { it.isNotBlank() } ?: "USB-C Audio Adapter"
 
         val initialNotification = buildOngoingNotification("Unlocking $deviceName...")
 
@@ -156,6 +169,7 @@ class UsbUnlockService : Service() {
     private suspend fun handleUnlock(usbManager: UsbManager, device: UsbDevice?, intent: Intent?) {
         if (device == null) {
             AppLogger.w(TAG, "No target USB audio device available for unlock.")
+            cleanupAndStop()
             return
         }
 
@@ -178,42 +192,142 @@ class UsbUnlockService : Service() {
         // Settling guard: 200ms delay to allow snd-usb-audio handshake to settle
         delay(200L)
 
+        // F4: Parse descriptors to determine actual hasVolumeFeatureUnit (delete hardcoded true)
+        val hasPermission = usbManager.hasPermission(device)
+        val rawDescriptors = if (hasPermission) {
+            try {
+                val conn = usbManager.openDevice(device)
+                val raw = conn?.rawDescriptors
+                try { conn?.close() } catch (_: Exception) {}
+                raw
+            } catch (_: Exception) { null }
+        } else {
+            null
+        }
+        val hasVolumeFu = UsbDescriptorParser.hasVolumeFeatureUnits(rawDescriptors)
+
         // Evaluate decide() before proceeding
         val audioState = getAudioState()
         val decision = decide(
-            hasPermission = usbManager.hasPermission(device),
-            hasVolumeFeatureUnit = true,
+            hasPermission = hasPermission,
+            hasVolumeFeatureUnit = hasVolumeFu,
             deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId),
+            quietWriteResult = null,
             audioState = audioState
         )
 
+        repository.setLastDecision(
+            device.vendorId,
+            device.productId,
+            decision.name,
+            "Initial decide: perm=$hasPermission, volumeFU=$hasVolumeFu, audioState=$audioState"
+        )
         AppLogger.i(TAG, "decide() returned $decision for ${device.productName}")
 
+        // F6: Defer -> one retry when call/alarm ends and notification
         if (decision == WriteMode.Defer) {
             AppLogger.i(TAG, "Call or alarm active. Deferring volume write until idle.")
+            handleDeferred(device, targetVolumeDb)
             return
         }
 
-        val result = try {
-            withTimeout(3000L) {
-                DacVolumeEngine.unlockDac(usbManager, device, targetVolumeDb)
-            }
-        } catch (e: Exception) {
-            AppLogger.e(TAG, "Unlock operation timed out or failed: ${e.message}", e)
-            UnlockResult(
-                success = false,
-                deviceName = device.productName ?: "USB Audio Device",
-                vendorId = device.vendorId,
-                productId = device.productId,
-                appliedVolumeDb = targetVolumeDb,
-                readVolumeDb = null,
-                featureUnitId = null,
-                status = DeviceStatus.Failed,
-                message = "Timed out after 3000ms: ${e.message}"
-            )
+        if (decision == WriteMode.NeedPermission || decision == WriteMode.Unsupported || decision == WriteMode.Stop) {
+            AppLogger.i(TAG, "decide() -> $decision. Stopping unlock execution.")
+            return
         }
 
-        repository.setDeviceStatus(device.vendorId, device.productId, result.status)
+        var result: UnlockResult? = null
+
+        // F1: ApplyQuiet = Strategy 1 and 2 only. Never claim, never reset.
+        if (decision == WriteMode.ApplyQuiet) {
+            result = try {
+                withTimeout(3000L) {
+                    DacVolumeEngine.unlockDac(usbManager, device, targetVolumeDb, mode = WriteMode.ApplyQuiet)
+                }
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Quiet unlock timed out or failed: ${e.message}", e)
+                null
+            }
+
+            if (result != null && result.success) {
+                targetFeatureUnitId = result.featureUnitId
+                targetInterfaceNumber = result.interfaceNumber
+                targetChannel = result.channel
+                repository.setLastDecision(
+                    device.vendorId,
+                    device.productId,
+                    WriteMode.ApplyQuiet.name,
+                    "Quiet write succeeded: ${result.appliedVolumeDb} dB"
+                )
+            } else {
+                // F2: Callers must pass quietWriteResult=false after a failed quiet attempt
+                val secondAudioState = getAudioState()
+                val secondDecision = decide(
+                    hasPermission = hasPermission,
+                    hasVolumeFeatureUnit = hasVolumeFu,
+                    deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId),
+                    quietWriteResult = false,
+                    audioState = secondAudioState
+                )
+
+                repository.setLastDecision(
+                    device.vendorId,
+                    device.productId,
+                    secondDecision.name,
+                    "Quiet write failed; second decide() -> $secondDecision (audioState=$secondAudioState)"
+                )
+                AppLogger.i(TAG, "Quiet write failed; second decide() -> $secondDecision")
+
+                if (secondDecision == WriteMode.Defer) {
+                    handleDeferred(device, targetVolumeDb)
+                    return
+                } else if (secondDecision == WriteMode.ApplyLoud) {
+                    result = try {
+                        withTimeout(3000L) {
+                            DacVolumeEngine.unlockDac(usbManager, device, targetVolumeDb, mode = WriteMode.ApplyLoud)
+                        }
+                    } catch (e: Exception) {
+                        AppLogger.e(TAG, "Loud unlock timed out or failed: ${e.message}", e)
+                        null
+                    }
+                    if (result != null && result.success) {
+                        targetFeatureUnitId = result.featureUnitId
+                        targetInterfaceNumber = result.interfaceNumber
+                        targetChannel = result.channel
+                    }
+                }
+            }
+        } else if (decision == WriteMode.ApplyLoud) {
+            result = try {
+                withTimeout(3000L) {
+                    DacVolumeEngine.unlockDac(usbManager, device, targetVolumeDb, mode = WriteMode.ApplyLoud)
+                }
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Loud unlock timed out or failed: ${e.message}", e)
+                null
+            }
+            if (result != null && result.success) {
+                targetFeatureUnitId = result.featureUnitId
+                targetInterfaceNumber = result.interfaceNumber
+                targetChannel = result.channel
+            }
+        }
+
+        val finalResult = result ?: UnlockResult(
+            success = false,
+            deviceName = device.productName ?: "USB Audio Device",
+            vendorId = device.vendorId,
+            productId = device.productId,
+            appliedVolumeDb = targetVolumeDb,
+            readVolumeDb = null,
+            featureUnitId = null,
+            interfaceNumber = null,
+            channel = null,
+            status = DeviceStatus.Failed,
+            message = "Unlock operation failed or was rejected by DAC"
+        )
+
+        repository.setDeviceStatus(device.vendorId, device.productId, finalResult.status)
 
         val completedIntent = Intent(ACTION_UNLOCK_COMPLETED).apply {
             setPackage(packageName)
@@ -222,16 +336,16 @@ class UsbUnlockService : Service() {
         }
         sendBroadcast(completedIntent)
 
-        val title = if (result.success) {
-            if (result.appliedVolumeDb == 0) "Volume Unlocked — 0 dB Full Output" else "Volume Unlocked — ${result.appliedVolumeDb} dB"
+        val title = if (finalResult.success) {
+            if (finalResult.appliedVolumeDb == 0) "Volume Unlocked — 0 dB Full Output" else "Volume Unlocked — ${finalResult.appliedVolumeDb} dB"
         } else {
             "DAC Volume Unlock Failed"
         }
 
-        val text = if (result.success) {
-            "Set ${result.appliedVolumeDb} dB · read back ${result.readVolumeDb ?: result.appliedVolumeDb} dB"
+        val text = if (finalResult.success) {
+            "Set ${finalResult.appliedVolumeDb} dB · read back ${finalResult.readVolumeDb ?: finalResult.appliedVolumeDb} dB"
         } else {
-            "${result.deviceName}: ${result.message}"
+            "${finalResult.deviceName}: ${finalResult.message}"
         }
 
         val contentIntent = android.app.PendingIntent.getActivity(
@@ -270,7 +384,7 @@ class UsbUnlockService : Service() {
             .setOngoing(false)
             .setAutoCancel(true)
 
-        if (!result.success) {
+        if (!finalResult.success) {
             val retryIntent = Intent(this, UsbUnlockService::class.java).apply {
                 action = ACTION_UNLOCK
                 putExtra(UsbManager.EXTRA_DEVICE, device)
@@ -298,11 +412,54 @@ class UsbUnlockService : Service() {
             builder.addAction(0, "Retry", retryPendingIntent)
         }
 
+        // F6: Cancel ongoing notification 1001 when posting 1002
+        notificationManager.cancel(ONGOING_NOTIFICATION_ID)
         notificationManager.notify(COMPLETED_NOTIFICATION_ID, builder.build())
-        AppLogger.i(TAG, "Unlock outcome: ${result.message}")
+        AppLogger.i(TAG, "Unlock outcome: ${finalResult.message}")
 
-        // Setup audio playback callback for Issue #1 drift monitoring (D-5)
+        // Setup audio playback callback for Issue #1 drift monitoring (D-5, F3)
         setupPlaybackCallback(device, targetVolumeDb)
+    }
+
+    private fun handleDeferred(device: UsbDevice, targetVolumeDb: Int) {
+        val contentIntent = android.app.PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, com.wrick.DacVolumeFix.ui.MainActivity::class.java),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            }
+        )
+
+        val deferredNotification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("DacVolumeFix")
+            .setContentText(getString(R.string.notification_deferred_desc))
+            .setSmallIcon(R.drawable.ic_notification_dac)
+            .setContentIntent(contentIntent)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .build()
+
+        notificationManager.cancel(ONGOING_NOTIFICATION_ID)
+        notificationManager.notify(COMPLETED_NOTIFICATION_ID, deferredNotification)
+
+        // F6: One retry when call/alarm ends
+        serviceScope.launch {
+            while (true) {
+                delay(2000L)
+                if (activeDevice == null) return@launch
+                val state = getAudioState()
+                if (!state.isInCall && !state.isAlarmActive) {
+                    AppLogger.i(TAG, "Call or alarm ended. Executing deferred unlock retry.")
+                    val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+                    handleUnlock(usbManager, activeDevice, null)
+                    break
+                }
+            }
+        }
     }
 
     private fun setupPlaybackCallback(device: UsbDevice, targetVolumeDb: Int) {
@@ -326,12 +483,24 @@ class UsbUnlockService : Service() {
 
                     val conn = try { usbManager.openDevice(dev) } catch (e: Exception) { null } ?: return@launch
                     try {
-                        val currentVal = DacVolumeEngine.readChannelVolume(conn, 2, 0, 1)
+                        // F3: Use stored unitId/interfaceNumber/channel instead of (2, 0, 1)
+                        val unitId = targetFeatureUnitId ?: 2
+                        val intfNum = targetInterfaceNumber ?: 0
+                        val ch = targetChannel ?: 1
+                        val currentVal = DacVolumeEngine.readChannelVolume(conn, unitId, intfNum, ch)
+
+                        // F3: Skip re-apply when the read is null
+                        if (currentVal == null) {
+                            AppLogger.d(TAG, "Playback callback: readChannelVolume returned null. Skipping re-apply.")
+                            return@launch
+                        }
+
                         val expected = (targetVolumeDb * 256).toShort().toInt()
-                        if (currentVal != null && abs(currentVal - expected) > 256) {
+                        if (abs(currentVal - expected) > 256) {
                             reApplyCount++
                             AppLogger.i(TAG, "Playback started and volume drifted (read: $currentVal, target: $expected). Automatic re-apply #$reApplyCount/3.")
-                            DacVolumeEngine.unlockDac(usbManager, dev, targetVolumeDb)
+                            // F3: Call unlockDac with ApplyQuiet from the playback callback; never ApplyLoud.
+                            DacVolumeEngine.unlockDac(usbManager, dev, targetVolumeDb, mode = WriteMode.ApplyQuiet)
                         }
                     } finally {
                         try { conn.close() } catch (_: Exception) {}
@@ -348,13 +517,22 @@ class UsbUnlockService : Service() {
     private fun getAudioState(): AudioState {
         val inCall = audioManager.mode == AudioManager.MODE_IN_CALL || audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
         var alarmActive = false
+        var mediaActive = audioManager.isMusicActive
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            alarmActive = audioManager.activePlaybackConfigurations.any {
+            val configs = audioManager.activePlaybackConfigurations
+            alarmActive = configs.any {
                 it.audioAttributes.usage == AudioAttributes.USAGE_ALARM ||
                 it.audioAttributes.usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE
             }
+            if (!mediaActive) {
+                mediaActive = configs.any {
+                    val u = it.audioAttributes.usage
+                    u == AudioAttributes.USAGE_MEDIA || u == AudioAttributes.USAGE_GAME || u == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                }
+            }
         }
-        return AudioState(isInCall = inCall, isAlarmActive = alarmActive)
+        return AudioState(isInCall = inCall, isAlarmActive = alarmActive, mediaActive = mediaActive)
     }
 
     private fun findConnectedAudioDevice(usbManager: UsbManager): UsbDevice? {

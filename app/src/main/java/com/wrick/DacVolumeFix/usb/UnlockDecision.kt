@@ -14,12 +14,22 @@ enum class WriteMode {
 
 data class AudioState(
     val isInCall: Boolean = false,
-    val isAlarmActive: Boolean = false
+    val isAlarmActive: Boolean = false,
+    val mediaActive: Boolean = false
 )
 
 /**
- * Pure decision function governing whether to write now or wait (D-6).
- * No other code may answer "write now or wait".
+ * Pure decision function governing whether to write now or wait (D-6, F2).
+ * Priority ladder:
+ * 1. no permission -> NeedPermission
+ * 2. no volume unit -> Unsupported
+ * 3. in call or alarm -> Defer
+ * 4. fatal error -> Stop
+ * 5. already done/verified -> DoneAlready
+ * 6. media active and quiet not yet failed -> ApplyQuiet
+ * 7. media active and quiet failed -> Defer
+ * 8. idle and quiet failed -> ApplyLoud
+ * Default: ApplyQuiet
  */
 fun decide(
     hasPermission: Boolean,
@@ -35,28 +45,26 @@ fun decide(
     if (!hasVolumeFeatureUnit) {
         return WriteMode.Unsupported
     }
-    if (isFatalError) {
-        return WriteMode.Stop
-    }
-    if (deviceStatus == DeviceStatus.Applied && quietWriteResult == true) {
-        return WriteMode.DoneAlready
-    }
-
-    // Initial attempt: always try quiet write first (no claim)
-    if (quietWriteResult == null) {
-        return WriteMode.ApplyQuiet
-    }
-
-    // Quiet write was accepted and verified
-    if (quietWriteResult == true) {
-        return WriteMode.DoneAlready
-    }
-
-    // Quiet write was refused: check audio state before attempting loud write
     if (audioState.isInCall || audioState.isAlarmActive) {
         return WriteMode.Defer
     }
-
-    // Device is idle: safe to attempt loud write (claim + reset)
-    return WriteMode.ApplyLoud
+    if (isFatalError) {
+        return WriteMode.Stop
+    }
+    if (quietWriteResult == true) {
+        return WriteMode.DoneAlready
+    }
+    if (audioState.mediaActive) {
+        return if (quietWriteResult != false) {
+            WriteMode.ApplyQuiet
+        } else {
+            WriteMode.Defer
+        }
+    }
+    // Idle (mediaActive == false)
+    return if (quietWriteResult != false) {
+        WriteMode.ApplyQuiet
+    } else {
+        WriteMode.ApplyLoud
+    }
 }

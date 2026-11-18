@@ -20,9 +20,13 @@ object UsbDescriptorParser {
 
     private const val UAC_SUBTYPE_FEATURE_UNIT = 0x06
 
+    fun hasVolumeFeatureUnits(rawDescriptors: ByteArray?): Boolean {
+        return findAudioFeatureUnits(rawDescriptors).any { it.volumeChannels.isNotEmpty() }
+    }
+
     /**
      * Parses the raw USB configuration descriptors to find Audio Control Feature Units
-     * and extracts declared volume channels via bmaControls (D-1).
+     * and extracts declared volume channels via bmaControls (D-1, F5).
      */
     fun findAudioFeatureUnits(rawDescriptors: ByteArray?): List<ParsedFeatureUnit> {
         val results = mutableListOf<ParsedFeatureUnit>()
@@ -58,28 +62,39 @@ object UsbDescriptorParser {
                 val subtype = rawDescriptors[offset + 2].toInt() and 0xFF
                 if (subtype == UAC_SUBTYPE_FEATURE_UNIT) {
                     val unitId = rawDescriptors[offset + 3].toInt() and 0xFF
-                    val bControlSize = if (isUac2) 4 else (rawDescriptors[offset + 5].toInt() and 0xFF)
-                    val effectiveControlSize = maxOf(bControlSize, 1)
-
-                    // D-1: bmaControls starts at descriptor offset + 6
-                    // numControls = (length - 6) / maxOf(bControlSize, 1)
-                    val numControls = (length - 6) / effectiveControlSize
                     val volumeChannels = mutableListOf<Int>()
 
-                    for (ch in 0 until numControls) {
-                        val controlOffset = offset + 6 + (ch * effectiveControlSize)
-                        // D-1: Bounds-check every entry: controlOffset + bControlSize <= offset + length
-                        if (controlOffset + effectiveControlSize <= offset + length) {
-                            val controlByte = rawDescriptors[controlOffset].toInt() and 0xFF
-                            // UAC1: bit 1 (0x02) = volume control
-                            // UAC2: bits 2..3 (0x0C) or bit 1 (0x02) = volume control
-                            val hasVolume = if (isUac2) {
-                                (controlByte and 0x0E) != 0
-                            } else {
-                                (controlByte and 0x02) != 0
+                    if (isUac2) {
+                        // F5: UAC2 has no bControlSize in descriptor header.
+                        // Controls start at descriptor offset + 5, size 4 bytes each.
+                        // numControls = (length - 6) / 4 (5 header bytes + 1 iFeature byte at end)
+                        val numControls = (length - 6) / 4
+                        for (ch in 0 until numControls) {
+                            val controlOffset = offset + 5 + (ch * 4)
+                            if (controlOffset + 4 <= offset + length) {
+                                val controlByte = rawDescriptors[controlOffset].toInt() and 0xFF
+                                // Volume bit = 0x02 for both UAC1 and UAC2 (F5)
+                                if ((controlByte and 0x02) != 0) {
+                                    volumeChannels.add(ch)
+                                }
                             }
-                            if (hasVolume) {
-                                volumeChannels.add(ch)
+                        }
+                    } else {
+                        // F5: UAC1 controls start at descriptor offset + 6.
+                        // bControlSize is at offset + 5.
+                        // numControls = (length - 7) / maxOf(bControlSize, 1) (6 header bytes + 1 iFeature byte at end)
+                        val bControlSize = rawDescriptors[offset + 5].toInt() and 0xFF
+                        val effectiveControlSize = maxOf(bControlSize, 1)
+                        val numControls = (length - 7) / effectiveControlSize
+
+                        for (ch in 0 until numControls) {
+                            val controlOffset = offset + 6 + (ch * effectiveControlSize)
+                            if (controlOffset + effectiveControlSize <= offset + length) {
+                                val controlByte = rawDescriptors[controlOffset].toInt() and 0xFF
+                                // Volume bit = 0x02 (F5)
+                                if ((controlByte and 0x02) != 0) {
+                                    volumeChannels.add(ch)
+                                }
                             }
                         }
                     }

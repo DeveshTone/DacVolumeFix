@@ -61,9 +61,21 @@ class UsbTrampolineActivity : Activity() {
                 if (repository.isAutoApplyEnabled) {
                     val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
                     val hasPerm = usbManager.hasPermission(device)
+                    val rawDesc = if (hasPerm) {
+                        try {
+                            val conn = usbManager.openDevice(device)
+                            val raw = conn?.rawDescriptors
+                            try { conn?.close() } catch (_: Exception) {}
+                            raw
+                        } catch (_: Exception) { null }
+                    } else {
+                        null
+                    }
+                    val hasVolumeFu = com.wrick.DacVolumeFix.usb.UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
+
                     val decision = com.wrick.DacVolumeFix.usb.decide(
                         hasPermission = hasPerm,
-                        hasVolumeFeatureUnit = true,
+                        hasVolumeFeatureUnit = hasVolumeFu,
                         deviceStatus = repository.getDeviceStatus(device.vendorId, device.productId)
                     )
 

@@ -6,22 +6,15 @@ import org.junit.Test
 
 class UnlockDecisionTest {
 
-    private val idleAudio = AudioState(isInCall = false, isAlarmActive = false)
-    private val callAudio = AudioState(isInCall = true, isAlarmActive = false)
-    private val alarmAudio = AudioState(isInCall = false, isAlarmActive = true)
+    // Audio states
+    private val idleAudio = AudioState(isInCall = false, isAlarmActive = false, mediaActive = false)
+    private val mediaAudio = AudioState(isInCall = false, isAlarmActive = false, mediaActive = true)
+    private val callAudio = AudioState(isInCall = true, isAlarmActive = false, mediaActive = false)
+    private val alarmAudio = AudioState(isInCall = false, isAlarmActive = true, mediaActive = false)
 
+    // Row 1: no volume unit -> Unsupported
     @Test
-    fun testNeedPermission_whenPermissionMissing() {
-        val mode = decide(
-            hasPermission = false,
-            hasVolumeFeatureUnit = true,
-            audioState = idleAudio
-        )
-        assertEquals(WriteMode.NeedPermission, mode)
-    }
-
-    @Test
-    fun testUnsupported_whenNoVolumeFeatureUnit() {
+    fun testRow1_noVolumeUnit_returnsUnsupported() {
         val mode = decide(
             hasPermission = true,
             hasVolumeFeatureUnit = false,
@@ -30,18 +23,62 @@ class UnlockDecisionTest {
         assertEquals(WriteMode.Unsupported, mode)
     }
 
+    // Row 2: no USB permission -> NeedPermission
     @Test
-    fun testStop_onFatalError() {
+    fun testRow2_noUsbPermission_returnsNeedPermission() {
+        val mode = decide(
+            hasPermission = false,
+            hasVolumeFeatureUnit = true,
+            audioState = idleAudio
+        )
+        assertEquals(WriteMode.NeedPermission, mode)
+    }
+
+    // Row 3: in call or alarm -> Defer
+    @Test
+    fun testRow3_inCallOrAlarm_returnsDefer() {
+        val modeCall = decide(
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
+            audioState = callAudio
+        )
+        assertEquals(WriteMode.Defer, modeCall)
+
+        val modeAlarm = decide(
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
+            audioState = alarmAudio
+        )
+        assertEquals(WriteMode.Defer, modeAlarm)
+    }
+
+    // Row 4: media active, quiet write supported (or not yet failed) -> ApplyQuiet
+    @Test
+    fun testRow4_mediaActive_quietWriteSupported_returnsApplyQuiet() {
         val mode = decide(
             hasPermission = true,
             hasVolumeFeatureUnit = true,
-            isFatalError = true
+            quietWriteResult = null,
+            audioState = mediaAudio
         )
-        assertEquals(WriteMode.Stop, mode)
+        assertEquals(WriteMode.ApplyQuiet, mode)
     }
 
+    // Row 5: media active, quiet write unsupported (quiet failed) -> Defer
     @Test
-    fun testApplyQuiet_onInitialAttempt() {
+    fun testRow5_mediaActive_quietWriteUnsupported_returnsDefer() {
+        val mode = decide(
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
+            quietWriteResult = false,
+            audioState = mediaAudio
+        )
+        assertEquals(WriteMode.Defer, mode)
+    }
+
+    // Row 6: idle, quiet write supported (or not yet tried) -> ApplyQuiet
+    @Test
+    fun testRow6_idle_quietWriteSupported_returnsApplyQuiet() {
         val mode = decide(
             hasPermission = true,
             hasVolumeFeatureUnit = true,
@@ -51,6 +88,32 @@ class UnlockDecisionTest {
         assertEquals(WriteMode.ApplyQuiet, mode)
     }
 
+    // Row 7: idle, quiet write unsupported (quiet failed) -> ApplyLoud
+    @Test
+    fun testRow7_idle_quietWriteUnsupported_returnsApplyLoud() {
+        val mode = decide(
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
+            quietWriteResult = false,
+            audioState = idleAudio
+        )
+        assertEquals(WriteMode.ApplyLoud, mode)
+    }
+
+    // Row 8: idle, last loud write failed (fatal) -> Stop
+    @Test
+    fun testRow8_idle_lastLoudWriteFailed_returnsStop() {
+        val mode = decide(
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
+            quietWriteResult = false,
+            audioState = idleAudio,
+            isFatalError = true
+        )
+        assertEquals(WriteMode.Stop, mode)
+    }
+
+    // Additional coverage: quiet write verified -> DoneAlready
     @Test
     fun testDoneAlready_whenQuietWriteSucceeded() {
         val mode = decide(
@@ -61,38 +124,5 @@ class UnlockDecisionTest {
             audioState = idleAudio
         )
         assertEquals(WriteMode.DoneAlready, mode)
-    }
-
-    @Test
-    fun testDefer_whenQuietFailedAndInCall() {
-        val mode = decide(
-            hasPermission = true,
-            hasVolumeFeatureUnit = true,
-            quietWriteResult = false,
-            audioState = callAudio
-        )
-        assertEquals(WriteMode.Defer, mode)
-    }
-
-    @Test
-    fun testDefer_whenQuietFailedAndAlarmActive() {
-        val mode = decide(
-            hasPermission = true,
-            hasVolumeFeatureUnit = true,
-            quietWriteResult = false,
-            audioState = alarmAudio
-        )
-        assertEquals(WriteMode.Defer, mode)
-    }
-
-    @Test
-    fun testApplyLoud_whenQuietFailedAndIdle() {
-        val mode = decide(
-            hasPermission = true,
-            hasVolumeFeatureUnit = true,
-            quietWriteResult = false,
-            audioState = idleAudio
-        )
-        assertEquals(WriteMode.ApplyLoud, mode)
     }
 }
