@@ -73,8 +73,9 @@ object UsbDescriptorParser {
                             val controlOffset = offset + 5 + (ch * 4)
                             if (controlOffset + 4 <= offset + length) {
                                 val controlByte = rawDescriptors[controlOffset].toInt() and 0xFF
-                                // Volume bit = 0x02 for both UAC1 and UAC2 (F5)
-                                if ((controlByte and 0x02) != 0) {
+                                // In UAC2: Bits 3..2 define Volume Control (0b01 = read-only, 0b11 = read/write -> 0x0C).
+                                // Retain 0x02 check for compatibility.
+                                if ((controlByte and 0x0C) != 0 || (controlByte and 0x02) != 0) {
                                     volumeChannels.add(ch)
                                 }
                             }

@@ -572,53 +572,57 @@ object DacVolumeEngine {
         val expectedFixedPoint = (targetVolumeDb * 256).toShort().toInt()
         val index = (fu.unitId shl 8) or (interfaceNumber and 0xFF)
 
-        // Try master channel 0 first if declared
+        // Target channels to write:
+        // Include master channel 0 if declared.
+        // Include individual channels (channels 1 & 2 at minimum for stereo) so that
+        // both left and right attenuation registers are explicitly synchronized to the target level.
+        val targetChannels = mutableListOf<Int>()
         if (0 in fu.volumeChannels) {
-            val value = (FU_VOLUME_CONTROL shl 8) or 0x00
-            val res = connection.controlTransfer(setRequestType, REQUEST_CUR, value, index, volumeBytes, volumeBytes.size, TIMEOUT_MS)
-            AppLogger.d(TAG, "SET_CUR 0x%02X unit=%d ch=0 index=0x%04X res=%d".format(setRequestType, fu.unitId, index, res))
-            if (res >= 0) {
-                val resolution = readChannelResolution(connection, fu.unitId, interfaceNumber, 0, getRequestType)
-                val tolerance = maxOf(resolution ?: DEFAULT_TOLERANCE_FIXED_POINT, DEFAULT_TOLERANCE_FIXED_POINT)
-
-                val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, 0, getRequestType)
-                if (readRaw != null && abs(readRaw - expectedFixedPoint) <= tolerance) {
-                    AppLogger.i(TAG, "Master ch=0 verified on unit=${fu.unitId} (readRaw=$readRaw)")
-                    return Triple(true, readRaw / 256, 0)
-                }
-                AppLogger.d(TAG, "Master ch=0 read-back failed (readRaw=$readRaw, expected=$expectedFixedPoint); falling back to stereo channels 1+2")
-            } else {
-                AppLogger.d(TAG, "Master ch=0 write rejected (res=$res); falling back to stereo channels 1+2")
-            }
+            targetChannels.add(0)
+        }
+        val individual = fu.volumeChannels.filter { it != 0 }
+        if (individual.isNotEmpty()) {
+            targetChannels.addAll(individual)
+        } else {
+            targetChannels.add(1)
+            targetChannels.add(2)
         }
 
-        // Stereo / per-channel fallback (channels 1 & 2)
-        val channelsToWrite = fu.volumeChannels.filter { it != 0 }.ifEmpty { listOf(1, 2) }
-        var allAccepted = true
-        for (ch in channelsToWrite) {
+        var anyWriteAccepted = false
+        var anyReadMismatch = false
+        var verifiedCount = 0
+        var sampleReadDb: Int? = null
+        var primaryChannel: Int? = null
+
+        for (ch in targetChannels.distinct()) {
             val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
             val res = connection.controlTransfer(setRequestType, REQUEST_CUR, value, index, volumeBytes, volumeBytes.size, TIMEOUT_MS)
             AppLogger.d(TAG, "SET_CUR 0x%02X unit=%d ch=%d index=0x%04X res=%d".format(setRequestType, fu.unitId, ch, index, res))
-            if (res < 0) {
-                allAccepted = false
+
+            if (res >= 0) {
+                anyWriteAccepted = true
+                if (primaryChannel == null) primaryChannel = ch
+
+                val resolution = readChannelResolution(connection, fu.unitId, interfaceNumber, ch, getRequestType)
+                val tolerance = maxOf(resolution ?: DEFAULT_TOLERANCE_FIXED_POINT, DEFAULT_TOLERANCE_FIXED_POINT)
+
+                val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, ch, getRequestType)
+                if (readRaw != null) {
+                    if (abs(readRaw - expectedFixedPoint) <= tolerance) {
+                        AppLogger.i(TAG, "Channel $ch verified on unit=${fu.unitId} (readRaw=$readRaw)")
+                        verifiedCount++
+                        if (sampleReadDb == null) sampleReadDb = readRaw / 256
+                    } else {
+                        AppLogger.w(TAG, "Channel $ch read-back mismatch on unit=${fu.unitId}: readRaw=$readRaw, expected=$expectedFixedPoint")
+                        anyReadMismatch = true
+                    }
+                }
+            } else {
+                AppLogger.d(TAG, "Channel $ch SET_CUR rejected (res=$res) on unit=${fu.unitId}")
             }
         }
-        if (!allAccepted) return Triple(false, null, channelsToWrite.firstOrNull() ?: 1)
 
-        var allVerified = true
-        var sampleReadDb: Int? = null
-        for (ch in channelsToWrite) {
-            val resolution = readChannelResolution(connection, fu.unitId, interfaceNumber, ch, getRequestType)
-            val tolerance = maxOf(resolution ?: DEFAULT_TOLERANCE_FIXED_POINT, DEFAULT_TOLERANCE_FIXED_POINT)
-
-            val readRaw = readChannelVolume(connection, fu.unitId, interfaceNumber, ch, getRequestType)
-            if (readRaw == null || abs(readRaw - expectedFixedPoint) > tolerance) {
-                allVerified = false
-            }
-            if (sampleReadDb == null && readRaw != null) {
-                sampleReadDb = readRaw / 256
-            }
-        }
-        return Triple(allVerified, sampleReadDb, channelsToWrite.firstOrNull() ?: 1)
+        val success = anyWriteAccepted && verifiedCount > 0 && !anyReadMismatch
+        return Triple(success, sampleReadDb, primaryChannel ?: (targetChannels.firstOrNull() ?: 1))
     }
 }
