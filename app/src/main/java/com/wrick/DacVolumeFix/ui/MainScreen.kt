@@ -409,6 +409,7 @@ fun MainScreen(
                 val card1Title = when (uiState) {
                     is DacUiState.Idle -> "Waiting for USB DAC"
                     is DacUiState.DacConnected -> uiState.deviceName
+                    is DacUiState.Applying -> uiState.deviceName
                     is DacUiState.UnlockSuccess -> uiState.deviceName
                     is DacUiState.UnlockFailed -> uiState.deviceName
                 }
@@ -432,6 +433,12 @@ fun MainScreen(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 dotColor = MaterialTheme.colorScheme.primary
+                            )
+                            is DacUiState.Applying -> StatusPill(
+                                text = "Applying",
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                dotColor = MaterialTheme.colorScheme.tertiary
                             )
                             is DacUiState.UnlockSuccess -> StatusPill(
                                 text = "Unlocked",
@@ -486,6 +493,13 @@ fun MainScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                        is DacUiState.Applying -> {
+                            Text(
+                                text = "Applying hardware volume (${uiState.targetVolumeFormatted})...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
                         }
                         is DacUiState.UnlockSuccess -> {
                             Text(

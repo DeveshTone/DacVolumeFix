@@ -165,24 +165,22 @@ class UsbUnlockService : Service() {
                 vendorId = device.vendorId,
                 productId = device.productId,
                 appliedVolumeDb = targetVolumeDb,
+                readVolumeDb = null,
                 featureUnitId = null,
+                status = com.wrick.DacVolumeFix.data.DeviceStatus.Failed,
                 message = "Timed out after 3000ms: ${e.message}"
             )
         }
 
-        if (result.success) {
-            repository.setDeviceUnlocked(device.vendorId, device.productId, true)
-            val completedIntent = Intent(ACTION_UNLOCK_COMPLETED).apply {
-                setPackage(packageName)
-                putExtra(UsbManager.EXTRA_DEVICE, device)
-                putExtra(EXTRA_TARGET_DB, targetVolumeDb)
-            }
-            sendBroadcast(completedIntent)
-        } else {
-            repository.setDeviceUnlocked(device.vendorId, device.productId, false)
-        }
+        repository.setDeviceStatus(device.vendorId, device.productId, result.status)
 
-        // Update the SAME notification in place (ID 1001)
+        val completedIntent = Intent(ACTION_UNLOCK_COMPLETED).apply {
+            setPackage(packageName)
+            putExtra(UsbManager.EXTRA_DEVICE, device)
+            putExtra(EXTRA_TARGET_DB, targetVolumeDb)
+        }
+        sendBroadcast(completedIntent)
+
         val title = if (result.success) {
             if (result.appliedVolumeDb == 0) "Volume Unlocked — 0 dB Full Output" else "Volume Unlocked — ${result.appliedVolumeDb} dB"
         } else {
@@ -190,7 +188,7 @@ class UsbUnlockService : Service() {
         }
 
         val text = if (result.success) {
-            result.deviceName
+            "Set ${result.appliedVolumeDb} dB · read back ${result.readVolumeDb ?: result.appliedVolumeDb} dB"
         } else {
             "${result.deviceName}: ${result.message}"
         }

@@ -70,23 +70,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val volFormatted = "$targetDb dB"
             val idsFormatted = "VID: $vidHex  •  PID: $pidHex"
 
-            val isUnlocked = repository.isDeviceUnlocked(foundDevice.vendorId, foundDevice.productId)
-            if (isUnlocked) {
-                _uiState.value = DacUiState.UnlockSuccess(
-                    deviceName = name,
-                    volumeDb = targetDb,
-                    volumeFormatted = volFormatted,
-                    statusMessage = "Hardware volume unlocked at $volFormatted."
-                )
-            } else {
-                _uiState.value = DacUiState.DacConnected(
-                    deviceName = name,
-                    vendorIdHex = vidHex,
-                    productIdHex = pidHex,
-                    targetVolumeDb = targetDb,
-                    targetVolumeFormatted = volFormatted,
-                    idsFormatted = idsFormatted
-                )
+            val status = repository.getDeviceStatus(foundDevice.vendorId, foundDevice.productId)
+            when (status) {
+                com.wrick.DacVolumeFix.data.DeviceStatus.Applied -> {
+                    _uiState.value = DacUiState.UnlockSuccess(
+                        deviceName = name,
+                        volumeDb = targetDb,
+                        volumeFormatted = volFormatted,
+                        statusMessage = "Hardware volume unlocked at $volFormatted."
+                    )
+                }
+                com.wrick.DacVolumeFix.data.DeviceStatus.Failed,
+                com.wrick.DacVolumeFix.data.DeviceStatus.Blocked,
+                com.wrick.DacVolumeFix.data.DeviceStatus.Unsupported -> {
+                    _uiState.value = DacUiState.UnlockFailed(
+                        deviceName = name,
+                        reason = "Status: ${status.name}"
+                    )
+                }
+                else -> {
+                    _uiState.value = DacUiState.DacConnected(
+                        deviceName = name,
+                        vendorIdHex = vidHex,
+                        productIdHex = pidHex,
+                        targetVolumeDb = targetDb,
+                        targetVolumeFormatted = volFormatted,
+                        idsFormatted = idsFormatted
+                    )
+                }
             }
         } else {
             currentDevice = null
@@ -120,16 +131,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         setLiveVolume(volumeDb)
 
         if (usbManager.hasPermission(dev)) {
-            repository.setDeviceUnlocked(dev.vendorId, dev.productId, true)
             val volFormatted = "$volumeDb dB"
             AppLogger.i(TAG, "Starting UsbUnlockService manually for ${dev.productName} with target ${volumeDb}dB")
-            UsbUnlockService.startForDevice(getApplication(), dev, volumeDb)
-            _uiState.value = DacUiState.UnlockSuccess(
+            _uiState.value = DacUiState.Applying(
                 deviceName = dev.productName ?: "USB Audio DAC",
-                volumeDb = volumeDb,
-                volumeFormatted = volFormatted,
-                statusMessage = "Hardware volume register set to $volFormatted."
+                targetVolumeFormatted = volFormatted
             )
+            UsbUnlockService.startForDevice(getApplication(), dev, volumeDb)
         } else {
             AppLogger.i(TAG, "Requesting USB permission for ${dev.productName}")
             onNeedPermission(dev)

@@ -23,6 +23,12 @@ sealed interface DacUiState {
     ) : DacUiState
 
     @Immutable
+    data class Applying(
+        val deviceName: String,
+        val targetVolumeFormatted: String
+    ) : DacUiState
+
+    @Immutable
     data class UnlockSuccess(
         val deviceName: String,
         val volumeDb: Int,

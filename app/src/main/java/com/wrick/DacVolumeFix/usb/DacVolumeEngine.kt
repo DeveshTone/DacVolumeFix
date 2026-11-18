@@ -5,7 +5,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import com.wrick.DacVolumeFix.data.DeviceStatus
 import com.wrick.DacVolumeFix.util.AppLogger
+import kotlin.math.abs
 
 data class UnlockResult(
     val success: Boolean,
@@ -13,7 +15,9 @@ data class UnlockResult(
     val vendorId: Int,
     val productId: Int,
     val appliedVolumeDb: Int,
+    val readVolumeDb: Int?,
     val featureUnitId: Int?,
+    val status: DeviceStatus,
     val message: String
 )
 
@@ -24,7 +28,6 @@ object DacVolumeEngine {
     // 0x21: Host-to-Device (0x00) | Class-Specific (0x20) | Interface Recipient (0x01)
     private const val REQUEST_TYPE_SET_INTERFACE = 0x21
     // 0x20: Host-to-Device (0x00) | Class-Specific (0x20) | Device Recipient (0x00)
-    // Device-targeted control transfers bypass interface-claim checks in the Linux kernel usbfs!
     private const val REQUEST_TYPE_SET_DEVICE = 0x20
 
     // 0xA1: Device-to-Host (0x80) | Class-Specific (0x20) | Interface Recipient (0x01)
@@ -36,14 +39,8 @@ object DacVolumeEngine {
     private const val FU_VOLUME_CONTROL = 0x02
 
     private const val TIMEOUT_MS = 1500
+    private const val DEFAULT_TOLERANCE_FIXED_POINT = 256 // 1.0 dB = 256 in 8.8 fixed-point
 
-    /**
-     * Converts a volume in decibels (e.g. 0 dB, -10 dB, -80 dB)
-     * to UAC 16-bit 8.8 fixed-point representation (little-endian byte array).
-     * 0 dB -> 0x0000 -> [0x00, 0x00] (unity gain / full unattenuated volume)
-     * -10 dB -> -2560 -> [0x00, 0xF6]
-     * -80 dB -> -20480 -> [0x00, 0xB0]
-     */
     fun dbToUacVolumeBytes(volumeDb: Int): ByteArray {
         val clampedDb = volumeDb.coerceIn(-80, 0)
         val fixedPointValue = (clampedDb * 256).toShort()
@@ -52,12 +49,6 @@ object DacVolumeEngine {
         return byteArrayOf(lowByte, highByte)
     }
 
-    /**
-     * Unlocks the given USB DAC using pure Android framework APIs.
-     * ZERO native C++, ZERO libusb dependencies.
-     * Uses a multi-strategy approach to ensure the kernel audio driver (snd-usb-audio)
-     * is NEVER permanently detached, completely preventing the mute/silence bug.
-     */
     fun unlockDac(
         usbManager: UsbManager,
         device: UsbDevice,
@@ -67,17 +58,20 @@ object DacVolumeEngine {
         val vid = device.vendorId
         val pid = device.productId
 
-        AppLogger.i(TAG, "Starting pure framework DAC unlock for $deviceName [VID: 0x${vid.toString(16)}, PID: 0x${pid.toString(16)}] to $targetVolumeDb dB")
+        AppLogger.i(TAG, "Starting verified framework DAC unlock for $deviceName [VID: 0x${vid.toString(16)}, PID: 0x${pid.toString(16)}] to $targetVolumeDb dB")
 
         if (!usbManager.hasPermission(device)) {
             AppLogger.w(TAG, "USB permission not granted for $deviceName")
+            AppLogger.logTransition("NoPermission", vid, pid, reason = "Permission check failed in unlockDac")
             return UnlockResult(
                 success = false,
                 deviceName = deviceName,
                 vendorId = vid,
                 productId = pid,
                 appliedVolumeDb = targetVolumeDb,
+                readVolumeDb = null,
                 featureUnitId = null,
+                status = DeviceStatus.NoPermission,
                 message = "USB permission not granted. Please approve USB access permission."
             )
         }
@@ -90,21 +84,23 @@ object DacVolumeEngine {
         }
 
         if (connection == null) {
+            AppLogger.logTransition("Blocked", vid, pid, reason = "openDevice returned null")
             return UnlockResult(
                 success = false,
                 deviceName = deviceName,
                 vendorId = vid,
                 productId = pid,
                 appliedVolumeDb = targetVolumeDb,
+                readVolumeDb = null,
                 featureUnitId = null,
-                message = "Could not open USB connection."
+                status = DeviceStatus.Blocked,
+                message = "Could not open USB connection. Close other USB audio apps and retry."
             )
         }
 
         val volumeBytes = dbToUacVolumeBytes(targetVolumeDb)
 
         try {
-            // Locate strictly the AudioControl interface (Class 1, Subclass 1)
             var controlIntf: UsbInterface? = null
             for (i in 0 until device.interfaceCount) {
                 val intf = device.getInterface(i)
@@ -117,21 +113,23 @@ object DacVolumeEngine {
 
             if (controlIntf == null) {
                 AppLogger.w(TAG, "No USB AudioControl interface (Class 1, Subclass 1) found on ${device.productName}")
+                AppLogger.logTransition("Unsupported", vid, pid, reason = "No AudioControl interface found")
                 return UnlockResult(
                     success = false,
                     deviceName = deviceName,
                     vendorId = vid,
                     productId = pid,
                     appliedVolumeDb = targetVolumeDb,
+                    readVolumeDb = null,
                     featureUnitId = null,
-                    message = "No USB AudioControl interface found on device"
+                    status = DeviceStatus.Unsupported,
+                    message = "This DAC has no hardware volume control"
                 )
             }
 
             val controlIntfId = controlIntf.id
             AppLogger.i(TAG, "Targeting AudioControl Interface #$controlIntfId")
 
-            // Parse Feature Units dynamically from descriptors or fallback to 0x02 for Apple DAC
             val rawDescriptors = connection.rawDescriptors
             val parsedFeatureUnits = UsbDescriptorParser.findAudioFeatureUnits(rawDescriptors)
             AppLogger.i(TAG, "Parsed ${parsedFeatureUnits.size} Audio Feature Unit(s) from descriptors")
@@ -144,161 +142,182 @@ object DacVolumeEngine {
 
             // -------------------------------------------------------------
             // STRATEGY 1: Direct SET_CUR (0x21) WITHOUT claiming interface.
-            // When interface is not claimed, snd-usb-audio kernel driver is
-            // untouched and audio output CANNOT MUTE.
             // -------------------------------------------------------------
             AppLogger.i(TAG, "--- Strategy 1: Attempting 0x21 without claiming interface ---")
             for (unitId in distinctUnits) {
-                readCurrentVolume(connection, unitId, controlIntfId, REQUEST_TYPE_GET_INTERFACE)
-                val success = sendVolumeControlTransfer(connection, unitId, controlIntfId, volumeBytes, REQUEST_TYPE_SET_INTERFACE)
+                val (success, readDb) = sendAndVerifyVolumeControlTransfer(
+                    connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+                    REQUEST_TYPE_SET_INTERFACE, REQUEST_TYPE_GET_INTERFACE
+                )
                 if (success) {
-                    AppLogger.i(TAG, "[STRATEGY 1 SUCCESS] Volume unlocked cleanly on Unit $unitId via 0x21 without claim! Audio driver intact.")
+                    AppLogger.i(TAG, "[STRATEGY 1 SUCCESS] Verified on Unit $unitId via 0x21 (Read-back: ${readDb}dB)")
+                    AppLogger.logTransition("Applied", vid, pid, unit = unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy1", reason = "Read-back verified")
                     return UnlockResult(
                         success = true,
                         deviceName = deviceName,
                         vendorId = vid,
                         productId = pid,
                         appliedVolumeDb = targetVolumeDb,
+                        readVolumeDb = readDb,
                         featureUnitId = unitId,
-                        message = "Unlocked to $targetVolumeDb dB (Unit $unitId, Strategy 1)"
+                        status = DeviceStatus.Applied,
+                        message = "Set $targetVolumeDb dB · read back ${readDb ?: targetVolumeDb} dB"
                     )
                 }
             }
 
             // -------------------------------------------------------------
             // STRATEGY 2: SET_CUR with Device Recipient (0x20).
-            // In Linux devio.c check_ctrlrecip(), requests with recipient=DEVICE
-            // are unconditionally permitted without any interface claim check!
             // -------------------------------------------------------------
             AppLogger.i(TAG, "--- Strategy 2: Attempting 0x20 (Device recipient) without claim ---")
             for (unitId in distinctUnits) {
-                readCurrentVolume(connection, unitId, controlIntfId, REQUEST_TYPE_GET_DEVICE)
-                val success = sendVolumeControlTransfer(connection, unitId, controlIntfId, volumeBytes, REQUEST_TYPE_SET_DEVICE)
+                val (success, readDb) = sendAndVerifyVolumeControlTransfer(
+                    connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+                    REQUEST_TYPE_SET_DEVICE, REQUEST_TYPE_GET_DEVICE
+                )
                 if (success) {
-                    AppLogger.i(TAG, "[STRATEGY 2 SUCCESS] Volume unlocked on Unit $unitId via 0x20 without claim! Audio driver intact.")
+                    AppLogger.i(TAG, "[STRATEGY 2 SUCCESS] Verified on Unit $unitId via 0x20 (Read-back: ${readDb}dB)")
+                    AppLogger.logTransition("Applied", vid, pid, unit = unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy2", reason = "Read-back verified")
                     return UnlockResult(
                         success = true,
                         deviceName = deviceName,
                         vendorId = vid,
                         productId = pid,
                         appliedVolumeDb = targetVolumeDb,
+                        readVolumeDb = readDb,
                         featureUnitId = unitId,
-                        message = "Unlocked to $targetVolumeDb dB (Unit $unitId, Strategy 2)"
+                        status = DeviceStatus.Applied,
+                        message = "Set $targetVolumeDb dB · read back ${readDb ?: targetVolumeDb} dB"
                     )
                 }
             }
 
             // -------------------------------------------------------------
             // STRATEGY 3: Non-destructive Claim (force = false).
-            // Tries claiming without detaching the kernel driver.
             // -------------------------------------------------------------
-            if (controlIntf != null) {
-                AppLogger.i(TAG, "--- Strategy 3: Attempting non-force claimInterface(force=false) ---")
-                var nonForceClaimed = false
-                try {
-                    nonForceClaimed = connection.claimInterface(controlIntf, false)
-                    AppLogger.d(TAG, "claimInterface(force=false) result: $nonForceClaimed")
-                } catch (e: Exception) {
-                    AppLogger.w(TAG, "claimInterface(force=false) exception: ${e.message}")
-                }
+            AppLogger.i(TAG, "--- Strategy 3: Attempting non-force claimInterface(force=false) ---")
+            var nonForceClaimed = false
+            try {
+                nonForceClaimed = connection.claimInterface(controlIntf, false)
+            } catch (e: Exception) {
+                AppLogger.w(TAG, "claimInterface(force=false) exception: ${e.message}")
+            }
 
-                if (nonForceClaimed) {
+            if (nonForceClaimed) {
+                try {
+                    for (unitId in distinctUnits) {
+                        val (success, readDb) = sendAndVerifyVolumeControlTransfer(
+                            connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+                            REQUEST_TYPE_SET_INTERFACE, REQUEST_TYPE_GET_INTERFACE
+                        )
+                        if (success) {
+                            AppLogger.i(TAG, "[STRATEGY 3 SUCCESS] Verified on Unit $unitId with non-force claim")
+                            AppLogger.logTransition("Applied", vid, pid, unit = unitId, wrote = "${targetVolumeDb}dB", read = "${readDb}dB", strategy = "Strategy3", reason = "Read-back verified")
+                            return UnlockResult(
+                                success = true,
+                                deviceName = deviceName,
+                                vendorId = vid,
+                                productId = pid,
+                                appliedVolumeDb = targetVolumeDb,
+                                readVolumeDb = readDb,
+                                featureUnitId = unitId,
+                                status = DeviceStatus.Applied,
+                                message = "Set $targetVolumeDb dB · read back ${readDb ?: targetVolumeDb} dB"
+                            )
+                        }
+                    }
+                } finally {
                     try {
-                        for (unitId in distinctUnits) {
-                            val success = sendVolumeControlTransfer(connection, unitId, controlIntfId, volumeBytes, REQUEST_TYPE_SET_INTERFACE)
-                            if (success) {
-                                AppLogger.i(TAG, "[STRATEGY 3 SUCCESS] Volume unlocked on Unit $unitId with non-force claim!")
-                                return UnlockResult(
-                                    success = true,
-                                    deviceName = deviceName,
-                                    vendorId = vid,
-                                    productId = pid,
-                                    appliedVolumeDb = targetVolumeDb,
-                                    featureUnitId = unitId,
-                                    message = "Unlocked to $targetVolumeDb dB (Unit $unitId, Strategy 3)"
-                                )
-                            }
-                        }
-                    } finally {
-                        try {
-                            connection.releaseInterface(controlIntf)
-                            AppLogger.d(TAG, "releaseInterface(force=false) executed")
-                        } catch (e: Exception) {
-                            AppLogger.w(TAG, "releaseInterface error: ${e.message}")
-                        }
+                        connection.releaseInterface(controlIntf)
+                    } catch (e: Exception) {
+                        AppLogger.w(TAG, "releaseInterface error: ${e.message}")
                     }
                 }
             }
 
             // -------------------------------------------------------------
             // STRATEGY 4: Claim (force = true) + SET_CUR + USBDEVFS_RESET.
-            // On Linux/Android, force=true detaches the kernel driver snd-usb-audio.
-            // After transferring the volume bytes, we MUST issue USBDEVFS_RESET
-            // (ioctl 21780) to force the Linux kernel to re-probe and re-bind
-            // snd-usb-audio to Interface 0, 1, 2. This completely restores the ALSA
-            // sound card and prevents audio muting.
             // -------------------------------------------------------------
-            if (controlIntf != null) {
-                AppLogger.i(TAG, "--- Strategy 4: Claim + SET_CUR + Driver Re-bind ---")
-                var forceClaimed = false
+            AppLogger.i(TAG, "--- Strategy 4: Claim + SET_CUR + Driver Re-bind ---")
+            var forceClaimed = false
+            try {
+                forceClaimed = connection.claimInterface(controlIntf, true)
+            } catch (e: Exception) {
+                AppLogger.w(TAG, "claimInterface(force=true) exception: ${e.message}")
+            }
+
+            if (forceClaimed) {
+                var anySuccess = false
+                var successfulUnitId = 2
+                var verifiedReadDb: Int? = null
+                var resetOk = false
+
                 try {
-                    forceClaimed = connection.claimInterface(controlIntf, true)
-                    AppLogger.d(TAG, "claimInterface(force=true) result: $forceClaimed")
-                } catch (e: Exception) {
-                    AppLogger.w(TAG, "claimInterface(force=true) exception: ${e.message}")
+                    for (unitId in distinctUnits) {
+                        val (success, readDb) = sendAndVerifyVolumeControlTransfer(
+                            connection, unitId, controlIntfId, volumeBytes, targetVolumeDb,
+                            REQUEST_TYPE_SET_INTERFACE, REQUEST_TYPE_GET_INTERFACE
+                        )
+                        if (success) {
+                            anySuccess = true
+                            successfulUnitId = unitId
+                            verifiedReadDb = readDb
+                            break
+                        }
+                    }
+                } finally {
+                    try {
+                        connection.releaseInterface(controlIntf)
+                    } catch (e: Exception) {
+                        AppLogger.w(TAG, "releaseInterface error: ${e.message}")
+                    }
+                    // CRUCIAL: Capture resetOk in finally without returning inside finally (D-7)
+                    resetOk = resetUsbDevice(connection.fileDescriptor)
+                    AppLogger.i(TAG, "Kernel driver re-bind USBDEVFS_RESET: resetOk=$resetOk")
                 }
 
-                if (forceClaimed) {
-                    var anySuccess = false
-                    var successfulUnitId = 2
-                    try {
-                        for (unitId in distinctUnits) {
-                            readCurrentVolume(connection, unitId, controlIntfId, REQUEST_TYPE_GET_INTERFACE)
-                            val success = sendVolumeControlTransfer(connection, unitId, controlIntfId, volumeBytes, REQUEST_TYPE_SET_INTERFACE)
-                            if (success) {
-                                anySuccess = true
-                                successfulUnitId = unitId
-                                AppLogger.i(TAG, "[STRATEGY 4] Volume written on Unit $unitId.")
-                                readCurrentVolume(connection, unitId, controlIntfId, REQUEST_TYPE_GET_INTERFACE)
-                                break
-                            }
-                        }
-                    } finally {
-                        try {
-                            connection.releaseInterface(controlIntf)
-                            AppLogger.d(TAG, "releaseInterface(force=true) executed")
-                        } catch (e: Exception) {
-                            AppLogger.w(TAG, "releaseInterface error: ${e.message}")
-                        }
-
-                        // CRUCIAL: Re-bind snd-usb-audio kernel driver via USBDEVFS_RESET (21780)
-                        // BEFORE closing the file descriptor!
-                        val resetOk = resetUsbDevice(connection.fileDescriptor)
-                        AppLogger.i(TAG, "Kernel driver re-bind USBDEVFS_RESET: resetOk=$resetOk")
-                    }
-
-                    if (anySuccess) {
+                if (anySuccess) {
+                    if (!resetOk) {
+                        AppLogger.e(TAG, "Strategy 4 write accepted but USBDEVFS_RESET failed. Kernel driver not re-bound.")
+                        AppLogger.logTransition("Blocked", vid, pid, unit = successfulUnitId, strategy = "Strategy4", reason = "USBDEVFS_RESET failed")
                         return UnlockResult(
-                            success = true,
+                            success = false,
                             deviceName = deviceName,
                             vendorId = vid,
                             productId = pid,
                             appliedVolumeDb = targetVolumeDb,
+                            readVolumeDb = verifiedReadDb,
                             featureUnitId = successfulUnitId,
-                            message = "Unlocked to $targetVolumeDb dB (Driver re-bound)"
+                            status = DeviceStatus.Blocked,
+                            message = "USB reset failed after claim — audio driver not restored"
                         )
                     }
+                    AppLogger.logTransition("Applied", vid, pid, unit = successfulUnitId, wrote = "${targetVolumeDb}dB", read = "${verifiedReadDb}dB", strategy = "Strategy4", reason = "Read-back verified with driver re-bound")
+                    return UnlockResult(
+                        success = true,
+                        deviceName = deviceName,
+                        vendorId = vid,
+                        productId = pid,
+                        appliedVolumeDb = targetVolumeDb,
+                        readVolumeDb = verifiedReadDb,
+                        featureUnitId = successfulUnitId,
+                        status = DeviceStatus.Applied,
+                        message = "Set $targetVolumeDb dB · read back ${verifiedReadDb ?: targetVolumeDb} dB"
+                    )
                 }
             }
 
+            AppLogger.logTransition("Failed", vid, pid, reason = "All unlock strategies exhausted or read-back mismatch")
             return UnlockResult(
                 success = false,
                 deviceName = deviceName,
                 vendorId = vid,
                 productId = pid,
                 appliedVolumeDb = targetVolumeDb,
+                readVolumeDb = null,
                 featureUnitId = null,
-                message = "All unlock strategies exhausted. DAC did not accept volume commands."
+                status = DeviceStatus.Failed,
+                message = "This DAC rejected the volume command or read-back failed"
             )
         } finally {
             try {
@@ -309,11 +328,6 @@ object DacVolumeEngine {
         }
     }
 
-    /**
-     * Re-binds kernel snd-usb-audio driver by issuing USBDEVFS_RESET ioctl (21780)
-     * using Android's internal android.system.Os.ioctlInt(FileDescriptor, int).
-     * This restores the ALSA sound card pipeline without needing any native C++ libraries.
-     */
     private fun resetUsbDevice(fdInt: Int): Boolean {
         return try {
             val fdObj = java.io.FileDescriptor()
@@ -336,55 +350,53 @@ object DacVolumeEngine {
         }
     }
 
-    /**
-     * Reads current hardware volume via UAC GET_CUR for diagnostic verification.
-     */
-    private fun readCurrentVolume(
+    fun readChannelVolume(
         connection: UsbDeviceConnection,
         featureUnitId: Int,
         interfaceNumber: Int,
+        channel: Int,
         requestType: Int = REQUEST_TYPE_GET_INTERFACE
-    ) {
-        try {
+    ): Int? {
+        return try {
             val curBuffer = ByteArray(2)
             val index = (featureUnitId shl 8) or (interfaceNumber and 0xFF)
-            val leftValue = (FU_VOLUME_CONTROL shl 8) or 0x01
+            val value = (FU_VOLUME_CONTROL shl 8) or (channel and 0xFF)
             val res = connection.controlTransfer(
                 requestType,
                 REQUEST_CUR,
-                leftValue,
+                value,
                 index,
                 curBuffer,
                 curBuffer.size,
                 500
             )
-            if (res >= 0) {
-                val hex = String.format("%02X%02X", curBuffer[1], curBuffer[0])
-                AppLogger.i(TAG, "Read GET_CUR hardware volume: 0x$hex on Feature Unit $featureUnitId (reqType=0x${requestType.toString(16)})")
+            if (res >= 2) {
+                val raw = (curBuffer[0].toInt() and 0xFF) or (curBuffer[1].toInt() shl 8)
+                raw.toShort().toInt()
+            } else {
+                null
             }
         } catch (e: Exception) {
-            // Non-critical diagnostic read
+            AppLogger.d(TAG, "readChannelVolume ch$channel error: ${e.message}")
+            null
         }
     }
 
-    /**
-     * Sends UAC SET_CUR volume control transfer to discrete Left and Right channels.
-     * Apple USB-C Dongle requires discrete Channel 1 (Left: 0x0201) and Channel 2 (Right: 0x0202).
-     */
-    private fun sendVolumeControlTransfer(
+    private fun sendAndVerifyVolumeControlTransfer(
         connection: UsbDeviceConnection,
         featureUnitId: Int,
         interfaceNumber: Int,
         volumeBytes: ByteArray,
-        requestType: Int
-    ): Boolean {
-        var anySuccess = false
+        targetVolumeDb: Int,
+        setRequestType: Int,
+        getRequestType: Int
+    ): Pair<Boolean, Int?> {
         val index = (featureUnitId shl 8) or (interfaceNumber and 0xFF)
 
         // Channel 1 (Left): 0x0201
         val leftValue = (FU_VOLUME_CONTROL shl 8) or 0x01
         val leftResult = connection.controlTransfer(
-            requestType,
+            setRequestType,
             REQUEST_CUR,
             leftValue,
             index,
@@ -392,15 +404,11 @@ object DacVolumeEngine {
             volumeBytes.size,
             TIMEOUT_MS
         )
-        AppLogger.d(TAG, "controlTransfer Left (0x0201, reqType=0x${requestType.toString(16)}) result: $leftResult")
-        if (leftResult >= 0) {
-            anySuccess = true
-        }
 
         // Channel 2 (Right): 0x0202
         val rightValue = (FU_VOLUME_CONTROL shl 8) or 0x02
         val rightResult = connection.controlTransfer(
-            requestType,
+            setRequestType,
             REQUEST_CUR,
             rightValue,
             index,
@@ -408,11 +416,29 @@ object DacVolumeEngine {
             volumeBytes.size,
             TIMEOUT_MS
         )
-        AppLogger.d(TAG, "controlTransfer Right (0x0202, reqType=0x${requestType.toString(16)}) result: $rightResult")
-        if (rightResult >= 0) {
-            anySuccess = true
+
+        AppLogger.d(TAG, "controlTransfer unit=$featureUnitId ch1=$leftResult, ch2=$rightResult (reqType=0x${setRequestType.toString(16)})")
+
+        // Per D-4: relax write check to result >= 0 ("accepted"), and let read-back decide pass/fail
+        if (leftResult < 0 && rightResult < 0) {
+            return Pair(false, null)
         }
 
-        return anySuccess
+        // GET_CUR read-back verification
+        val leftReadRaw = readChannelVolume(connection, featureUnitId, interfaceNumber, 0x01, getRequestType)
+        val rightReadRaw = readChannelVolume(connection, featureUnitId, interfaceNumber, 0x02, getRequestType)
+
+        val expectedFixedPoint = (targetVolumeDb * 256).toShort().toInt()
+        val tolerance = DEFAULT_TOLERANCE_FIXED_POINT // 1.0 dB (256) per D-4
+
+        val leftOk = leftReadRaw != null && abs(leftReadRaw - expectedFixedPoint) <= tolerance
+        val rightOk = rightReadRaw != null && abs(rightReadRaw - expectedFixedPoint) <= tolerance
+
+        val verified = (leftOk && (rightReadRaw == null || rightOk)) || (rightOk && leftReadRaw == null)
+        val readDb = (leftReadRaw ?: rightReadRaw)?.let { it / 256 }
+
+        AppLogger.d(TAG, "Read-back verification unit=$featureUnitId: left=$leftReadRaw, right=$rightReadRaw, expected=$expectedFixedPoint, verified=$verified")
+
+        return Pair(verified, readDb)
     }
 }
