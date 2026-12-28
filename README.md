@@ -53,16 +53,16 @@ This happens because the DAC initializes its internal hardware volume chip to an
 
 ## Why DacVolumeFix
 
-- **Pure Kotlin** — zero C++ native libraries, zero NDK, runs natively on any Android CPU
+- **Hybrid Kotlin + Minimal Native Reset Shim** — USB descriptor parsing, UAC control transfers, and read-back verification run in pure Kotlin via `UsbDeviceConnection.controlTransfer()`; a minimal ~10-line CMake/NDK `ioctl(USBDEVFS_RESET)` shim (`libdac_reset.so`) cleanly re-binds `snd-usb-audio` even on OEM ROMs (such as Vivo FuntouchOS) that block hidden-API reflection
+- **Stereo & Master Sync** — writes and verifies Master (ch 0) plus Left (ch 1) and Right (ch 2) attenuation registers so channels stay balanced
 - **Truthful Status** — verifies every USB write with a `GET_CUR` read-back comparison; never displays success unless hardware confirms
 - **Audio-Aware Safety** — prioritizes quiet writes (no interface claim); avoids disruptive driver resets while media, calls, or alarms are active
-- **Automatic Re-Apply (Issue #1 Fix)** — monitors audio playback starts via framework callbacks; if DAC hardware volume drifts when playback begins, re-applies quietly within ~1 s (capped at 3 re-applies per attach)
+- **Playback Drift Guard** — monitors audio playback starts via framework callbacks; if DAC hardware volume drifts when playback begins, re-applies quietly within ~1 s (toggleable in-app)
 - **Quick Settings Tile** — one-tap manual trigger directly from your quick settings shade
 - **Tasker / MacroDroid Support** — exported trigger action `com.wrick.DacVolumeFix.ACTION_APPLY` (rate-limited to 1 per 2 seconds)
 - **Boot Recovery** — best-effort check on `BOOT_COMPLETED` for DACs plugged in during system startup
-- **In-Memory Diagnostics** — 200-line rotating log buffer, system info, and USB descriptor probe available in-app with one-tap sharing
-- **2.2 MB** — minimal footprint, zero native binary overhead
-- **Zero idle battery** — completely dormant when no DAC is connected, event-driven only
+- **In-Memory Diagnostics** — 200-line rotating log buffer, system info, hardware self-test (debug builds), and USB descriptor probe available in-app with one-tap sharing
+- **Dormant When Unplugged** — foreground service runs only while a USB DAC is attached (for playback drift monitoring) and stops immediately on detach
 - **100% Offline** — GPL-3.0, no telemetry, no tracking, zero internet permission
 
 ---
@@ -99,16 +99,16 @@ You can trigger volume application from external automation apps without opening
    Some USB DACs do not declare or implement a USB Audio Class Feature Unit containing hardware volume controls (e.g. fixed-gain DACs or pure stream receivers). On these devices, the hardware output is already at its physical maximum; digital attenuation in music players is the only volume control mechanism available. DacVolumeFix identifies this and reports "Unsupported".
 2. **Aggressive OEM Background Killers:**  
    Certain Android skins (Xiaomi MIUI/HyperOS, Huawei EMUI, Vivo FuntouchOS, Samsung OneUI aggressive sleeping apps) aggressively terminate background services. If the OEM kills the service after DAC attach, the playback-start drift callback cannot run. To prevent this, disable battery optimization for DacVolumeFix (see [DontKillMyApp.com](https://dontkillmyapp.com)).
-3. **Restricted `ioctlInt` Environments:**  
-   Strategy 4 utilizes internal `android.system.Os.ioctlInt` reflection to issue `USBDEVFS_RESET` and re-bind `snd-usb-audio` if a force-claim was required. If an OEM or future Android version restricts this reflection, DacVolumeFix aborts Strategy 4 rather than leaving the audio driver detached and muted. Non-destructive Strategies 1–3 continue to operate normally.
+3. **Kernel Driver Re-bind on Enforcing Kernels:**  
+   Strategy 4 issues `USBDEVFS_RESET` via a minimal NDK `ioctl` shim (`libdac_reset.so`) to re-bind `snd-usb-audio` after a force-claim. If a device or kernel denies `USBDEVFS_RESET` (`-EPERM`/`-EBUSY`), DacVolumeFix aborts and reports `Blocked` so you can replug cleanly.
 
 ---
 
 ## How It Works
 
 1. **Background Trampoline:** When your DAC is inserted, Android triggers an invisible, windowless dispatcher (`UsbTrampolineActivity`) that checks device interfaces and permissions.
-2. **Pure Framework Control Transfers:** DacVolumeFix is written entirely in pure Kotlin using Android's native `UsbDeviceConnection.controlTransfer()`, avoiding native C++ dependencies.
-3. **Descriptor-Driven Volume Targeting:** Parses `bmaControls` from USB descriptors: if master channel 0 is declared, writes only to channel 0; otherwise targets declared individual channels.
+2. **Framework Control Transfers + Native Reset Shim:** USB descriptor parsing and `SET_CUR`/`GET_CUR` verification use Android's native `UsbDeviceConnection.controlTransfer()`, backed by a minimal `ioctl(USBDEVFS_RESET)` C shim when kernel driver re-binding is required.
+3. **Descriptor-Driven Volume Targeting:** Parses `bmaControls` from UAC1/UAC2 USB descriptors and synchronizes Master (ch 0) plus Left/Right (ch 1, ch 2) attenuation registers.
 4. **Read-Back Verification:** Immediately executes `GET_CUR` transfers on the Feature Unit to verify that the hardware accepted the target volume within quantisation tolerance (1 dB).
 5. **Playback Drift Monitor:** Monitors framework audio playback configurations to detect if playback start caused the DAC to revert its hardware registers, quietly re-applying if needed.
 

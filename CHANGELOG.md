@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.1] - 2026-12-28
+
+### Native Driver Re-bind & Stereo Balance
+- **Native `USBDEVFS_RESET` Shim (`libdac_reset.so`):** Added minimal CMake/NDK `ioctl(fd, USBDEVFS_RESET, 0)` fallback with `-errno` reporting and 16 KB page alignment so `snd-usb-audio` cleanly re-binds on OEM ROMs (such as Vivo FuntouchOS) that block hidden-API reflection.
+- **L/R + Master Channel Sync:** Synchronizes Master (ch 0) alongside Left (ch 1) and Right (ch 2) hardware registers with strict `GET_CUR` read-back verification and rounded dB reporting.
+- **UAC2 Descriptor Parser Fix:** Fixed UAC2 `bmaControls` volume bitmask (`0x0C` bits 3..2 instead of Mute bit `0x02`) and deduplicated multi-configuration Feature Units.
+
+### Reliability, Automation & UI/UX
+- **MIUIX-Inspired Redesign:** Clean HyperOS/MIUIX cards, OLED-friendly dark & crisp light themes, quick dB preset chips, smooth slider persistence, and non-intrusive permission repair banners.
+- **Service & Background Fixes:** Fixed `handleDeferred()` retry-loop bug, `ApplyReceiver` Android 12+ background FGS fallback notification, `DacSelfTest` interface claim + driver restore, and `MainViewModel` detach status handling.
+- **Diagnostics & Build Hygiene:** Moved USB descriptor probing off the main thread, scoped `FileProvider` to `logs/`, wired backup exclusion rules in `AndroidManifest.xml`, and disabled `dependenciesInfo` for reproducible F-Droid builds.
+
+---
+
 ## [1.0.0] - 2026-09-06
 
 ### 🚀 Core Architecture & Engine
