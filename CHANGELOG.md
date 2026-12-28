@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **UAC2 Descriptor Parser Fix:** Fixed UAC2 `bmaControls` volume bitmask (`0x0C` bits 3..2 instead of Mute bit `0x02`) and deduplicated multi-configuration Feature Units.
 
 ### Reliability, Automation & UI/UX
-- **MIUIX-Inspired Redesign:** Clean HyperOS/MIUIX cards, OLED-friendly dark & crisp light themes, quick dB preset chips, smooth slider persistence, and non-intrusive permission repair banners.
+- **Apple HIG-Inspired Redesign:** Clean inset-grouped layout with iOS system light & OLED dark palettes, quick dB preset pills, smooth slider persistence, smart contextual `Apply` button, and non-intrusive permission repair banners.
+- **Responsive Across Devices:** Added `safeDrawing` horizontal insets, single-line `Diagnostics` top bar with overflow menu, and flexible key-value rows for compact phones, foldables, and tablets.
 - **Service & Background Fixes:** Fixed `handleDeferred()` retry-loop bug, `ApplyReceiver` Android 12+ background FGS fallback notification, `DacSelfTest` interface claim + driver restore, and `MainViewModel` detach status handling.
 - **Diagnostics & Build Hygiene:** Moved USB descriptor probing off the main thread, scoped `FileProvider` to `logs/`, wired backup exclusion rules in `AndroidManifest.xml`, and disabled `dependenciesInfo` for reproducible F-Droid builds.
 

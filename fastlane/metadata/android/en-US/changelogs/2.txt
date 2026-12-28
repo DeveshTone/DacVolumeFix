@@ -1,5 +1,5 @@
 - Added minimal native USBDEVFS_RESET shim to reliably re-bind snd-usb-audio on strict OEM ROMs (e.g. Vivo FuntouchOS)
 - Fixed stereo L/R channel imbalance by synchronizing Master + Left/Right registers with GET_CUR verification
 - Fixed UAC2 Feature Unit volume bitmask parsing (0x0C) and deferred retry handling
-- Redesigned UI in clean MIUIX style with OLED dark & light themes, dB presets, and Playback Drift Guard toggle
+- Redesigned UI in Apple HIG inset-grouped style with light & OLED dark themes, dB presets, smart Apply button, and responsive safe-area layout
 - Added in-app Diagnostics, hardware self-test (debug), Quick Settings tile, and Tasker broadcast fallback notification

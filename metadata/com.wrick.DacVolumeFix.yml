@@ -11,6 +11,7 @@ AutoName: DacVolumeFix
 RepoType: git
 Repo: https://github.com/DeveshTone/DacVolumeFix.git
 Binaries: https://github.com/DeveshTone/DacVolumeFix/releases/download/v%v/DacVolumeFix.apk
+AllowedAPKSigningKeys: 5860ebc4dafdfb6594f0c64f00e1c1ea7ac9f84152411c7b336691bf314a3ba3
 
 Builds:
   - versionName: 1.0.1
