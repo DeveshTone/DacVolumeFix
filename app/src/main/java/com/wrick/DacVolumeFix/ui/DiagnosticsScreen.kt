@@ -17,13 +17,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,9 +37,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +67,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -153,12 +164,15 @@ fun DiagnosticsScreen(
 
     Scaffold(
         topBar = {
+            var showLogMenu by remember { mutableStateOf(false) }
             TopAppBar(
                 title = {
                     Text(
                         text = "Diagnostics",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
@@ -170,22 +184,38 @@ fun DiagnosticsScreen(
                     IconButton(onClick = { refreshTrigger++ }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
                     }
-                    IconButton(onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("DAC Log", logs))
-                        Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy log")
-                    }
                     IconButton(onClick = { AppLogger.shareLog(context) }) {
                         Icon(Icons.Rounded.Share, contentDescription = "Share log")
                     }
-                    IconButton(onClick = {
-                        AppLogger.clearLog()
-                        refreshTrigger++
-                        Toast.makeText(context, "Log cleared", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Clear log")
+                    Box {
+                        IconButton(onClick = { showLogMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More actions")
+                        }
+                        DropdownMenu(
+                            expanded = showLogMenu,
+                            onDismissRequest = { showLogMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Copy log") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showLogMenu = false
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("DAC Log", logs))
+                                    Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear log") },
+                                leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
+                                onClick = {
+                                    showLogMenu = false
+                                    AppLogger.clearLog()
+                                    refreshTrigger++
+                                    Toast.makeText(context, "Log cleared", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -193,12 +223,14 @@ fun DiagnosticsScreen(
                 )
             )
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding())
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
@@ -261,8 +293,12 @@ fun DiagnosticsScreen(
                                         Text(
                                             text = dev.productName ?: "USB Device",
                                             style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = info.status.name,
                                             style = MaterialTheme.typography.labelMedium,
@@ -364,9 +400,15 @@ fun DiagnosticsScreen(
                                     report.steps.forEach { step ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(step.stepName, style = MaterialTheme.typography.bodySmall)
+                                            Text(
+                                                text = step.stepName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 if (step.passed) "PASS" else "FAIL",
                                                 color = if (step.passed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
@@ -429,8 +471,19 @@ private fun DiagRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-        Text(value, style = MaterialTheme.typography.bodySmall, color = valueColor)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = valueColor,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
