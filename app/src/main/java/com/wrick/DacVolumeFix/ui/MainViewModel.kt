@@ -2,12 +2,13 @@ package com.wrick.DacVolumeFix.ui
 
 import android.app.Application
 import android.content.Context
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import androidx.lifecycle.AndroidViewModel
 import com.wrick.DacVolumeFix.data.DacRepository
+import com.wrick.DacVolumeFix.data.DeviceStatus
 import com.wrick.DacVolumeFix.service.UsbUnlockService
+import com.wrick.DacVolumeFix.usb.DacVolumeEngine
 import com.wrick.DacVolumeFix.util.AppLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAutoApplyEnabled = MutableStateFlow(repository.isAutoApplyEnabled)
     val isAutoApplyEnabled: StateFlow<Boolean> = _isAutoApplyEnabled.asStateFlow()
 
+    private val _isDriftGuardEnabled = MutableStateFlow(repository.isDriftGuardEnabled)
+    val isDriftGuardEnabled: StateFlow<Boolean> = _isDriftGuardEnabled.asStateFlow()
+
     private val _liveVolumeDb = MutableStateFlow(0)
     val liveVolumeDb: StateFlow<Int> = _liveVolumeDb.asStateFlow()
 
@@ -43,21 +47,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isAutoApplyEnabled.value = enabled
     }
 
+    fun setDriftGuard(enabled: Boolean) {
+        repository.isDriftGuardEnabled = enabled
+        _isDriftGuardEnabled.value = enabled
+    }
+
     fun refreshDeviceState() {
-        val devices = usbManager.deviceList.values
-        var foundDevice: UsbDevice? = null
-
-        // Check for USB audio class device
-        for (dev in devices) {
-            for (i in 0 until dev.interfaceCount) {
-                if (dev.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_AUDIO) {
-                    foundDevice = dev
-                    break
-                }
-            }
-            if (foundDevice != null) break
-        }
-
+        val foundDevice = DacVolumeEngine.findAudioDevice(usbManager)
         currentDevice = foundDevice
 
         if (foundDevice != null) {
@@ -68,24 +64,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _liveVolumeDb.value = targetDb
 
             val volFormatted = "$targetDb dB"
-            val idsFormatted = "VID: $vidHex  •  PID: $pidHex"
+            val idsFormatted = "VID $vidHex · PID $pidHex"
 
             val status = repository.getDeviceStatus(foundDevice.vendorId, foundDevice.productId)
+            val lastDecision = repository.getLastDecision(foundDevice.vendorId, foundDevice.productId)
+
             when (status) {
-                com.wrick.DacVolumeFix.data.DeviceStatus.Applied -> {
+                DeviceStatus.Applied -> {
+                    val readDb = repository.getReadVolumeDb(foundDevice.vendorId, foundDevice.productId) ?: targetDb
                     _uiState.value = DacUiState.UnlockSuccess(
                         deviceName = name,
                         volumeDb = targetDb,
                         volumeFormatted = volFormatted,
-                        statusMessage = "Hardware volume unlocked at $volFormatted."
+                        statusMessage = "Set $volFormatted · Verified $readDb dB",
+                        idsFormatted = idsFormatted
                     )
                 }
-                com.wrick.DacVolumeFix.data.DeviceStatus.Failed,
-                com.wrick.DacVolumeFix.data.DeviceStatus.Blocked,
-                com.wrick.DacVolumeFix.data.DeviceStatus.Unsupported -> {
+                DeviceStatus.Unsupported -> {
+                    val detail = lastDecision?.second?.takeIf { it.isNotBlank() }
+                        ?: "This DAC has no hardware volume Feature Unit."
                     _uiState.value = DacUiState.UnlockFailed(
                         deviceName = name,
-                        reason = "Status: ${status.name}"
+                        reason = detail,
+                        isUnsupported = true,
+                        idsFormatted = idsFormatted
+                    )
+                }
+                DeviceStatus.NoPermission -> {
+                    _uiState.value = DacUiState.UnlockFailed(
+                        deviceName = name,
+                        reason = "USB permission required to read and program hardware volume.",
+                        needsPermission = true,
+                        idsFormatted = idsFormatted
+                    )
+                }
+                DeviceStatus.Failed,
+                DeviceStatus.Blocked -> {
+                    val detail = lastDecision?.second?.takeIf { it.isNotBlank() }
+                        ?: "Status: ${status.name}"
+                    _uiState.value = DacUiState.UnlockFailed(
+                        deviceName = name,
+                        reason = detail,
+                        idsFormatted = idsFormatted
                     )
                 }
                 else -> {
@@ -109,6 +129,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLiveVolume(volumeDb: Int) {
         val clamped = volumeDb.coerceIn(-80, 0)
         _liveVolumeDb.value = clamped
+    }
+
+    fun commitLiveVolume(volumeDb: Int) {
+        val clamped = volumeDb.coerceIn(-80, 0)
+        _liveVolumeDb.value = clamped
         currentDevice?.let { dev ->
             repository.setTargetVolume(dev.vendorId, dev.productId, clamped)
             val volFormatted = "$clamped dB"
@@ -128,7 +153,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyLiveVolume(volumeDb: Int = _liveVolumeDb.value, onNeedPermission: (UsbDevice) -> Unit) {
         val dev = currentDevice ?: return
-        setLiveVolume(volumeDb)
+        commitLiveVolume(volumeDb)
 
         if (usbManager.hasPermission(dev)) {
             val volFormatted = "$volumeDb dB"
@@ -146,7 +171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onDeviceDetached() {
         currentDevice?.let { dev ->
-            repository.setDeviceUnlocked(dev.vendorId, dev.productId, false)
+            repository.resetDeviceStatus(dev.vendorId, dev.productId)
         }
         refreshDeviceState()
     }

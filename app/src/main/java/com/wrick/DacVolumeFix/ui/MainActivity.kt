@@ -23,7 +23,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,7 +36,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.wrick.DacVolumeFix.data.DacRepository
 import com.wrick.DacVolumeFix.service.UsbUnlockService
 import com.wrick.DacVolumeFix.util.AppLogger
 
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
     private var hasNotificationPermission by mutableStateOf(true)
     private var hasAudioPermission by mutableStateOf(true)
     private var showAudioRationaleDialog by mutableStateOf(false)
+    private var navigateToDiagnosticsTrigger by mutableIntStateOf(0)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -102,10 +104,8 @@ class MainActivity : ComponentActivity() {
 
         // System UI Integration: Edge to edge behind status and navigation bars
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
+        window.attributes.layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         @Suppress("DEPRECATION")
         run {
             window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -115,18 +115,18 @@ class MainActivity : ComponentActivity() {
                 window.isStatusBarContrastEnforced = false
             }
         }
-        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-        insetsController.isAppearanceLightStatusBars = false // Light status bar icons
-        insetsController.isAppearanceLightNavigationBars = false // Transparent nav bar
 
         checkNotificationPermission()
         checkAudioPermission()
 
-        if (!hasAudioPermission) {
+        if (!hasAudioPermission && savedInstanceState == null) {
             showAudioRationaleDialog = true
         }
 
         handlePermissionRequestIntent(intent)
+        if (intent?.getStringExtra("extra_navigate_to") == "diagnostics") {
+            navigateToDiagnosticsTrigger++
+        }
 
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
@@ -150,11 +150,14 @@ class MainActivity : ComponentActivity() {
                     val navController = rememberNavController()
                     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                     val isAutoApplyEnabled by viewModel.isAutoApplyEnabled.collectAsStateWithLifecycle()
+                    val isDriftGuardEnabled by viewModel.isDriftGuardEnabled.collectAsStateWithLifecycle()
                     val liveVolumeDb by viewModel.liveVolumeDb.collectAsStateWithLifecycle()
 
-                    androidx.compose.runtime.LaunchedEffect(intent) {
-                        if (intent?.getStringExtra("extra_navigate_to") == "diagnostics") {
-                            navController.navigate("diagnostics")
+                    LaunchedEffect(navigateToDiagnosticsTrigger) {
+                        if (navigateToDiagnosticsTrigger > 0) {
+                            navController.navigate("diagnostics") {
+                                launchSingleTop = true
+                            }
                         }
                     }
 
@@ -193,7 +196,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             val onAutoApplyChanged = remember { { enabled: Boolean -> viewModel.setAutoApply(enabled) } }
+                            val onDriftGuardChanged = remember { { enabled: Boolean -> viewModel.setDriftGuard(enabled) } }
                             val onLiveVolumeChanged = remember { { volDb: Int -> viewModel.setLiveVolume(volDb) } }
+                            val onLiveVolumeCommitted = remember { { volDb: Int -> viewModel.commitLiveVolume(volDb) } }
                             val onApplyLiveVolume = remember {
                                 {
                                     viewModel.applyLiveVolume { dev -> requestUsbPermission(dev) }
@@ -204,11 +209,13 @@ class MainActivity : ComponentActivity() {
                                     viewModel.triggerManualApply { dev -> requestUsbPermission(dev) }
                                 }
                             }
+                            val onOpenDiagnostics = remember { { navController.navigate("diagnostics") } }
                             val onOpenInfo = remember { { navController.navigate("info") } }
 
                             MainScreen(
                                 uiState = uiState,
                                 isAutoApplyEnabled = isAutoApplyEnabled,
+                                isDriftGuardEnabled = isDriftGuardEnabled,
                                 liveVolumeDb = liveVolumeDb,
                                 hasNotificationPermission = hasNotificationPermission,
                                 hasAudioPermission = hasAudioPermission,
@@ -218,9 +225,12 @@ class MainActivity : ComponentActivity() {
                                 onDismissAudioRationale = onDismissAudioRationale,
                                 onConfirmAudioRationale = onConfirmAudioRationale,
                                 onAutoApplyChanged = onAutoApplyChanged,
+                                onDriftGuardChanged = onDriftGuardChanged,
                                 onLiveVolumeChanged = onLiveVolumeChanged,
+                                onLiveVolumeCommitted = onLiveVolumeCommitted,
                                 onApplyLiveVolume = onApplyLiveVolume,
                                 onManualApply = onManualApply,
+                                onOpenDiagnostics = onOpenDiagnostics,
                                 onOpenInfo = onOpenInfo
                             )
                         }
@@ -330,6 +340,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handlePermissionRequestIntent(intent)
+        if (intent.getStringExtra("extra_navigate_to") == "diagnostics") {
+            navigateToDiagnosticsTrigger++
+        }
     }
 
     private fun handlePermissionRequestIntent(intent: Intent?) {

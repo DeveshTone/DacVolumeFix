@@ -1,137 +1,154 @@
 package com.wrick.DacVolumeFix.ui
 
-import android.os.Build
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 
-// Authentic Material 3 Dark Color Scheme tokens (Tonal elevation friendly)
-private val FallbackDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF90CAF9),         // Material Blue 200
-    onPrimary = Color(0xFF0D47A1),
-    primaryContainer = Color(0xFF1565C0),
-    onPrimaryContainer = Color(0xFFBBDEFB),
-    secondary = Color(0xFF81C784),       // Material Green 300
-    onSecondary = Color(0xFF1B5E20),
-    secondaryContainer = Color(0xFF2E7D32),
-    onSecondaryContainer = Color(0xFFC8E6C9),
-    tertiary = Color(0xFF80DEEA),
-    onTertiary = Color(0xFF006064),
-    tertiaryContainer = Color(0xFF00838F),
-    onTertiaryContainer = Color(0xFFE0F7FA),
-    background = Color(0xFF121316),
-    onBackground = Color(0xFFE2E2E6),
-    surface = Color(0xFF1A1B1F),
-    onSurface = Color(0xFFE2E2E6),
-    surfaceVariant = Color(0xFF2E3036),
-    onSurfaceVariant = Color(0xFFC4C6CF),
-    surfaceTint = Color(0xFF90CAF9),
-    outline = Color(0xFF44474F),
-    outlineVariant = Color(0xFF33353B),
-    error = Color(0xFFFFB4AB),
-    errorContainer = Color(0xFF93000A),
-    onError = Color(0xFF690005),
-    onErrorContainer = Color(0xFFFFDAD6)
+// MIUIX / HyperOS-inspired Dark Color Scheme (True OLED Black + Elevated Card Surfaces)
+private val MiuixDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF3399FF),          // Mi Blue (Dark)
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF132A45),
+    onPrimaryContainer = Color(0xFF99CCFF),
+    secondary = Color(0xFF30C46E),        // HyperOS Emerald Green (Unlocked)
+    onSecondary = Color(0xFF00210D),
+    secondaryContainer = Color(0xFF122C1D),
+    onSecondaryContainer = Color(0xFF8BE8AF),
+    tertiary = Color(0xFFFF9F0A),         // HyperOS Amber (Applying / Pending)
+    onTertiary = Color(0xFF2B1700),
+    tertiaryContainer = Color(0xFF33220A),
+    onTertiaryContainer = Color(0xFFFFCC80),
+    background = Color(0xFF000000),       // Pure OLED Black Canvas
+    onBackground = Color(0xFFF2F2F7),
+    surface = Color(0xFF171719),          // MIUIX Grouped Card Surface
+    onSurface = Color(0xFFF2F2F7),
+    surfaceVariant = Color(0xFF222226),   // Elevated Pill / Slider Track
+    onSurfaceVariant = Color(0xFF98989F),
+    surfaceTint = Color(0xFF3399FF),
+    outline = Color(0xFF3A3A3F),
+    outlineVariant = Color(0xFF28282D),   // Subtle Hairline Divider
+    error = Color(0xFFFF5C5C),
+    errorContainer = Color(0xFF38181A),
+    onError = Color(0xFFFFFFFF),
+    onErrorContainer = Color(0xFFFFB3B3)
 )
 
-// Authentic Material 3 Light Color Scheme tokens
-private val FallbackLightColorScheme = lightColorScheme(
-    primary = Color(0xFF1565C0),
+// MIUIX / HyperOS-inspired Light Color Scheme (Clean Neutral Canvas + Crisp White Cards)
+private val MiuixLightColorScheme = lightColorScheme(
+    primary = Color(0xFF0D84FF),          // Mi Blue (Light)
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD1E4FF),
-    onPrimaryContainer = Color(0xFF001D36),
-    secondary = Color(0xFF2E7D32),
+    primaryContainer = Color(0xFFE8F3FF),
+    onPrimaryContainer = Color(0xFF004080),
+    secondary = Color(0xFF1EA855),        // HyperOS Green (Unlocked)
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFB7F397),
-    onSecondaryContainer = Color(0xFF042100),
-    tertiary = Color(0xFF006874),
+    secondaryContainer = Color(0xFFE6F7ED),
+    onSecondaryContainer = Color(0xFF0A4D24),
+    tertiary = Color(0xFFE68600),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFF97F0FF),
-    onTertiaryContainer = Color(0xFF001F24),
-    background = Color(0xFFFDFBFF),
-    onBackground = Color(0xFF1A1B1F),
-    surface = Color(0xFFF8F9FE),
-    onSurface = Color(0xFF1A1B1F),
-    surfaceVariant = Color(0xFFE1E2EC),
-    onSurfaceVariant = Color(0xFF44474F),
-    surfaceTint = Color(0xFF1565C0),
-    outline = Color(0xFF74777F),
-    outlineVariant = Color(0xFFC4C6CF),
-    error = Color(0xFFBA1A1A),
-    errorContainer = Color(0xFFFFDAD6),
+    tertiaryContainer = Color(0xFFFFF3E0),
+    onTertiaryContainer = Color(0xFF5C3500),
+    background = Color(0xFFF7F7F7),       // MIUIX Light Gray Canvas
+    onBackground = Color(0xFF1A1A1A),
+    surface = Color(0xFFFFFFFF),          // Pure White Grouped Card
+    onSurface = Color(0xFF1A1A1A),
+    surfaceVariant = Color(0xFFF0F0F5),   // Pill / Slider Track
+    onSurfaceVariant = Color(0xFF66666E),
+    surfaceTint = Color(0xFF0D84FF),
+    outline = Color(0xFFC7C7CC),
+    outlineVariant = Color(0xFFE8E8EE),   // Subtle Hairline Divider
+    error = Color(0xFFE53935),
+    errorContainer = Color(0xFFFFEBEE),
     onError = Color(0xFFFFFFFF),
-    onErrorContainer = Color(0xFF410002)
+    onErrorContainer = Color(0xFF7F0000)
 )
 
 val AppTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 36.sp,
-        letterSpacing = 0.sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.3).sp
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = 0.sp
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.15.sp
+        lineHeight = 22.sp,
+        letterSpacing = 0.sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.25.sp
+        letterSpacing = 0.1.sp
     ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.1.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.4.sp
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
+        lineHeight = 14.sp,
+        letterSpacing = 0.2.sp
     )
 )
 
 @Composable
 fun DacVolumeFixTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val context = LocalContext.current
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val colorScheme = if (darkTheme) MiuixDarkColorScheme else MiuixLightColorScheme
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
         }
-        darkTheme -> FallbackDarkColorScheme
-        else -> FallbackLightColorScheme
     }
 
     MaterialTheme(

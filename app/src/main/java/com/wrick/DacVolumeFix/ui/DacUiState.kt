@@ -33,12 +33,16 @@ sealed interface DacUiState {
         val deviceName: String,
         val volumeDb: Int,
         val volumeFormatted: String,
-        val statusMessage: String
+        val statusMessage: String,
+        val idsFormatted: String = ""
     ) : DacUiState
 
     @Immutable
     data class UnlockFailed(
         val deviceName: String,
-        val reason: String
+        val reason: String,
+        val isUnsupported: Boolean = false,
+        val needsPermission: Boolean = false,
+        val idsFormatted: String = ""
     ) : DacUiState
 }
