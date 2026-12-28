@@ -4,7 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,9 +48,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -94,9 +91,9 @@ fun StatusPill(
         contentColor = contentColor
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (dotColor != null) {
                 Canvas(modifier = Modifier.size(6.dp)) {
@@ -116,7 +113,7 @@ fun StatusPill(
 }
 
 @Composable
-fun MiuixSectionHeader(
+fun HigSectionHeader(
     title: String,
     modifier: Modifier = Modifier
 ) {
@@ -124,12 +121,12 @@ fun MiuixSectionHeader(
         text = title,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 2.dp)
+        modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp)
     )
 }
 
 @Composable
-fun MiuixCard(
+fun HigInsetGroup(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -137,9 +134,9 @@ fun MiuixCard(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(
-                animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             ),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
@@ -152,9 +149,8 @@ fun MiuixCard(
 }
 
 @Composable
-fun MiuixSwitchRow(
+fun HigSwitchRow(
     icon: ImageVector,
-    iconTint: Color,
     iconBg: Color,
     title: String,
     subtitle: String,
@@ -165,22 +161,22 @@ fun MiuixSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
             )
         }
 
@@ -202,9 +198,9 @@ fun MiuixSwitchRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                checkedTrackColor = MaterialTheme.colorScheme.secondary,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                uncheckedTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
                 uncheckedBorderColor = Color.Transparent
             )
         )
@@ -212,34 +208,33 @@ fun MiuixSwitchRow(
 }
 
 @Composable
-fun MiuixNavigationRow(
+fun HigNavigationRow(
     icon: ImageVector,
-    iconTint: Color,
     iconBg: Color,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     onClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp)
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
             )
         }
 
@@ -249,18 +244,20 @@ fun MiuixNavigationRow(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         if (onClick != null) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -295,12 +292,12 @@ fun MainScreen(
     if (showAudioRationaleDialog) {
         AlertDialog(
             onDismissRequest = onDismissAudioRationale,
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(18.dp),
             containerColor = MaterialTheme.colorScheme.surface,
             icon = {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
@@ -309,7 +306,7 @@ fun MainScreen(
                         imageVector = Icons.Rounded.Mic,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             },
@@ -321,17 +318,14 @@ fun MainScreen(
             },
             text = {
                 Text(
-                    text = "Many USB DACs include a headset microphone endpoint. Granting Microphone permission stops Android from showing a system warning popup every time you plug in your DAC. DacVolumeFix never records or stores audio.",
+                    text = "Many USB DACs expose a microphone endpoint. Allowing Microphone access prevents Android's repeated capture warning on connect. DacVolumeFix never records or stores audio.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = onConfirmAudioRationale,
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Allow")
+                TextButton(onClick = onConfirmAudioRationale) {
+                    Text("Allow", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -355,22 +349,6 @@ fun MainScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                 },
-                actions = {
-                    IconButton(onClick = onOpenDiagnostics) {
-                        Icon(
-                            imageVector = Icons.Rounded.BugReport,
-                            contentDescription = "Diagnostics",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    IconButton(onClick = onOpenInfo) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = "About",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                },
                 scrollBehavior = scrollBehavior,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
@@ -392,28 +370,28 @@ fun MainScreen(
                     .fillMaxSize()
                     .widthIn(max = 600.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // ==========================================
-                // PERMISSION REPAIR BANNERS (Non-intrusive MIUIX style)
+                // PERMISSION REPAIR BANNERS
                 // ==========================================
                 if (!hasAudioPermission || !hasNotificationPermission) {
-                    MiuixSectionHeader(title = "PERMISSIONS")
+                    HigSectionHeader(title = "PERMISSIONS")
                     if (!hasAudioPermission) {
                         PermissionRepairCard(
                             icon = Icons.Rounded.Mic,
-                            title = "Microphone Permission Missing",
-                            description = "Grant to suppress Android's USB capture popup on DAC attach.",
-                            actionLabel = "Grant",
+                            title = "Microphone Access Needed",
+                            description = "Suppresses Android's USB capture popup on attach.",
+                            actionLabel = "Allow",
                             onAction = onRequestAudioPermission
                         )
                     }
                     if (!hasNotificationPermission) {
                         PermissionRepairCard(
                             icon = Icons.Rounded.NotificationsActive,
-                            title = "Notifications Disabled",
-                            description = "Enable notifications to view background unlock status and alerts.",
+                            title = "Notifications Off",
+                            description = "Enable to see background status and alerts.",
                             actionLabel = "Enable",
                             onAction = onRequestNotificationPermission
                         )
@@ -421,9 +399,9 @@ fun MainScreen(
                 }
 
                 // ==========================================
-                // SECTION 1: DAC STATUS HERO CARD
+                // SECTION 1: USB DAC STATUS
                 // ==========================================
-                MiuixSectionHeader(title = "USB DAC")
+                HigSectionHeader(title = "USB DAC")
 
                 val heroIconTint by animateColorAsState(
                     targetValue = when (uiState) {
@@ -446,22 +424,22 @@ fun MainScreen(
                     label = "heroBg"
                 )
 
-                MiuixCard {
+                HigInsetGroup {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(15.dp))
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(heroIconBg),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -473,13 +451,13 @@ fun MainScreen(
                                     },
                                     contentDescription = null,
                                     tint = heroIconTint,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
 
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 val title = when (uiState) {
                                     is DacUiState.Idle -> "No USB DAC Connected"
@@ -497,20 +475,16 @@ fun MainScreen(
                                 )
 
                                 val sub = when (uiState) {
-                                    is DacUiState.Idle -> "Connect an Apple adapter or UAC1/UAC2 DAC"
+                                    is DacUiState.Idle -> "Plug in a USB-C DAC or headphone adapter"
                                     is DacUiState.DacConnected -> uiState.idsFormatted
-                                    is DacUiState.Applying -> "Sending UAC volume control..."
-                                    is DacUiState.UnlockSuccess -> uiState.idsFormatted.ifEmpty { "Hardware register verified" }
+                                    is DacUiState.Applying -> "Applying ${uiState.targetVolumeFormatted}..."
+                                    is DacUiState.UnlockSuccess -> "${uiState.idsFormatted} · ${uiState.statusMessage}".trimStart(' ', '·')
                                     is DacUiState.UnlockFailed -> uiState.idsFormatted.ifEmpty { "Action needed" }
                                 }
                                 Text(
                                     text = sub,
                                     style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = if (uiState is DacUiState.DacConnected || uiState is DacUiState.UnlockSuccess) {
-                                        FontFamily.Monospace
-                                    } else {
-                                        FontFamily.SansSerif
-                                    },
+                                    fontFamily = if (uiState is DacUiState.DacConnected) FontFamily.Monospace else FontFamily.SansSerif,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -553,121 +527,73 @@ fun MainScreen(
                             }
                         }
 
-                        // Status details & CTA
                         when (uiState) {
-                            is DacUiState.Idle -> Unit
+                            is DacUiState.Idle, is DacUiState.Applying -> Unit
                             is DacUiState.DacConnected -> {
                                 Button(
                                     onClick = onManualApply,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(48.dp),
-                                    shape = RoundedCornerShape(50),
+                                        .height(44.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.primary,
                                         contentColor = Color.White
                                     )
                                 ) {
-                                    Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text("Unlock Volume (${uiState.targetVolumeFormatted})", style = MaterialTheme.typography.titleSmall)
                                 }
                             }
-                            is DacUiState.Applying -> {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Applying ${uiState.targetVolumeFormatted} and verifying hardware read-back...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                    )
-                                }
-                            }
                             is DacUiState.UnlockSuccess -> {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.GraphicEq,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = uiState.statusMessage,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                                        )
-                                    }
-                                }
-
-                                OutlinedButton(
-                                    onClick = onManualApply,
+                                // Subtle secondary Re-Apply action in HIG style (not competing with primary actions)
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(44.dp),
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClick = onManualApply)
+                                        .padding(vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Re-Apply Unlock", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "Re-Apply",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
                             is DacUiState.UnlockFailed -> {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                                    modifier = Modifier.fillMaxWidth()
+                                Text(
+                                    text = uiState.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Button(
+                                    onClick = if (uiState.isUnsupported) onOpenDiagnostics else onManualApply,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = Color.White
+                                    )
                                 ) {
                                     Text(
-                                        text = uiState.reason,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        text = when {
+                                            uiState.isUnsupported -> "Inspect in Diagnostics"
+                                            uiState.needsPermission -> "Grant USB Permission"
+                                            else -> "Retry"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall
                                     )
-                                }
-
-                                if (uiState.isUnsupported) {
-                                    OutlinedButton(
-                                        onClick = onOpenDiagnostics,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(44.dp),
-                                        shape = RoundedCornerShape(50),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                    ) {
-                                        Text("Inspect Descriptors in Diagnostics", style = MaterialTheme.typography.titleSmall)
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = onManualApply,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(46.dp),
-                                        shape = RoundedCornerShape(50),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = Color.White
-                                        )
-                                    ) {
-                                        Text(
-                                            text = if (uiState.needsPermission) "Grant USB Permission" else "Retry Unlock",
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -675,20 +601,21 @@ fun MainScreen(
                 }
 
                 // ==========================================
-                // SECTION 2: HARDWARE ATTENUATION SLIDER
+                // SECTION 2: HARDWARE GAIN
                 // ==========================================
                 val isDacConnected = uiState !is DacUiState.Idle
                 val isUnsupported = uiState is DacUiState.UnlockFailed && uiState.isUnsupported
                 val canAdjustVolume = isDacConnected && !isUnsupported
+                val isAlreadyAtTarget = uiState is DacUiState.UnlockSuccess && uiState.volumeDb == liveVolumeDb
 
-                MiuixSectionHeader(title = "HARDWARE GAIN")
+                HigSectionHeader(title = "HARDWARE GAIN")
 
-                MiuixCard {
+                HigInsetGroup {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -701,44 +628,30 @@ fun MainScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.primary),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Tune,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = Color.White,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                Column {
-                                    Text(
-                                        text = "Target Hardware Level",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "0 dB = unity gain (full power)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = "Target Level",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
 
-                            StatusPill(
+                            Text(
                                 text = if (canAdjustVolume) "$liveVolumeDb dB" else "-- dB",
-                                containerColor = if (canAdjustVolume) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                contentColor = if (canAdjustVolume) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (canAdjustVolume) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
@@ -759,7 +672,7 @@ fun MainScreen(
                             enabled = canAdjustVolume,
                             valueRange = -80f..0f,
                             colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
+                                thumbColor = Color.White,
                                 activeTrackColor = MaterialTheme.colorScheme.primary,
                                 inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
                             )
@@ -769,19 +682,10 @@ fun MainScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "-80 dB (Min)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "0 dB (Max)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text("-80 dB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("0 dB (Unity)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
-                        // Quick dB preset pills
                         val presets = listOf(0, -6, -12, -20, -40)
                         Row(
                             modifier = Modifier
@@ -793,12 +697,12 @@ fun MainScreen(
                                 val selected = canAdjustVolume && liveVolumeDb == preset
                                 Surface(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(RoundedCornerShape(8.dp))
                                         .clickable(enabled = canAdjustVolume) {
                                             sliderDb = preset.toFloat()
                                             onLiveVolumeCommitted(preset)
                                         },
-                                    shape = RoundedCornerShape(50),
+                                    shape = RoundedCornerShape(8.dp),
                                     color = if (selected) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
@@ -806,7 +710,7 @@ fun MainScreen(
                                     }
                                 ) {
                                     Text(
-                                        text = if (preset == 0) "0 dB (Max)" else "$preset dB",
+                                        text = if (preset == 0) "0 dB" else "$preset dB",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (selected) {
                                             Color.White
@@ -815,107 +719,98 @@ fun MainScreen(
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                         },
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                     )
                                 }
                             }
                         }
 
-                        if (canAdjustVolume) {
+                        // Show Apply button only when target differs from applied state (avoids redundant button when already at 0 dB)
+                        if (canAdjustVolume && !isAlreadyAtTarget) {
                             Button(
                                 onClick = onApplyLiveVolume,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(46.dp),
-                                shape = RoundedCornerShape(50),
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     contentColor = Color.White
                                 )
                             ) {
-                                Text(
-                                    text = "Apply Target ($liveVolumeDb dB)",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
+                                Text("Apply $liveVolumeDb dB", style = MaterialTheme.typography.titleSmall)
                             }
                         }
                     }
                 }
 
                 // ==========================================
-                // SECTION 3: AUTOMATION & PREFERENCES (MIUIX Grouped Card)
+                // SECTION 3: AUTOMATION
                 // ==========================================
-                MiuixSectionHeader(title = "AUTOMATION & TOOLS")
+                HigSectionHeader(title = "AUTOMATION")
 
-                MiuixCard {
-                    MiuixSwitchRow(
+                HigInsetGroup {
+                    HigSwitchRow(
                         icon = Icons.Rounded.Bolt,
-                        iconTint = MaterialTheme.colorScheme.primary,
-                        iconBg = MaterialTheme.colorScheme.primaryContainer,
-                        title = "Auto-apply on connect",
-                        subtitle = "Unlock hardware volume automatically when a DAC is plugged in",
+                        iconBg = MaterialTheme.colorScheme.primary,
+                        title = "Auto-Apply on Connect",
+                        subtitle = "Unlock volume automatically when DAC is attached",
                         checked = isAutoApplyEnabled,
                         onCheckedChange = onAutoApplyChanged
                     )
 
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 70.dp, end = 18.dp),
+                        modifier = Modifier.padding(start = 58.dp),
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
 
-                    MiuixSwitchRow(
+                    HigSwitchRow(
                         icon = Icons.Rounded.GraphicEq,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        title = "Playback drift guard",
-                        subtitle = "Watch playback start and quietly restore volume if Android resets it",
+                        iconBg = MaterialTheme.colorScheme.secondary,
+                        title = "Playback Drift Guard",
+                        subtitle = "Re-apply quietly if playback start resets volume",
                         checked = isDriftGuardEnabled,
                         onCheckedChange = onDriftGuardChanged
                     )
 
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 70.dp, end = 18.dp),
+                        modifier = Modifier.padding(start = 58.dp),
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
 
-                    MiuixNavigationRow(
+                    HigNavigationRow(
                         icon = Icons.Rounded.Usb,
-                        iconTint = MaterialTheme.colorScheme.tertiary,
-                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconBg = MaterialTheme.colorScheme.tertiary,
                         title = "Quick Settings Tile",
-                        subtitle = "Add \"Apply DAC Volume\" to Control Center for OEM-proof one-tap apply"
+                        subtitle = "Add \"Apply DAC Volume\" to Quick Settings"
                     )
                 }
 
                 // ==========================================
-                // SECTION 4: SYSTEM & SUPPORT
+                // SECTION 4: SYSTEM (Single clean entry point)
                 // ==========================================
-                MiuixSectionHeader(title = "SYSTEM")
+                HigSectionHeader(title = "SYSTEM")
 
-                MiuixCard {
-                    MiuixNavigationRow(
+                HigInsetGroup {
+                    HigNavigationRow(
                         icon = Icons.Rounded.BugReport,
-                        iconTint = MaterialTheme.colorScheme.primary,
-                        iconBg = MaterialTheme.colorScheme.primaryContainer,
-                        title = "Diagnostics & Hardware Probe",
-                        subtitle = "Inspect USB descriptors, device status, self-test, and logs",
+                        iconBg = MaterialTheme.colorScheme.primary,
+                        title = "Diagnostics & Logs",
                         onClick = onOpenDiagnostics
                     )
 
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 70.dp, end = 18.dp),
+                        modifier = Modifier.padding(start = 58.dp),
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
 
-                    MiuixNavigationRow(
+                    HigNavigationRow(
                         icon = Icons.Rounded.Info,
-                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        iconBg = MaterialTheme.colorScheme.surfaceVariant,
-                        title = "About DacVolumeFix",
-                        subtitle = "Architecture, privacy policy, and open-source licenses",
+                        iconBg = MaterialTheme.colorScheme.onSurfaceVariant,
+                        title = "About",
                         onClick = onOpenInfo
                     )
                 }
@@ -936,24 +831,24 @@ private fun PermissionRepairCard(
     onAction: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
@@ -965,16 +860,11 @@ private fun PermissionRepairCard(
                     color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
                 )
             }
-            Button(
+            TextButton(
                 onClick = onAction,
-                shape = RoundedCornerShape(50),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = Color.White
-                )
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
-                Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+                Text(actionLabel, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
             }
         }
     }

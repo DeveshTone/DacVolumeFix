@@ -10,6 +10,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,7 +80,6 @@ private data class ProbedUsbDeviceInfo(
     val status: DeviceStatus,
     val lastDecision: Pair<String, String>?,
     val hasPlayback: Boolean,
-    val interfaceDetails: List<String>,
     val featureUnits: List<ParsedFeatureUnit>,
     val rawDescriptorHex: String?
 )
@@ -131,15 +133,9 @@ fun DiagnosticsScreen(
                     emptyList()
                 }
                 val rawHex = rawBytes?.joinToString("") { "%02X".format(it) }?.take(4096)
-
-                var hasPlayback = false
-                val intfDetails = mutableListOf<String>()
-                for (i in 0 until dev.interfaceCount) {
+                val hasPlayback = (0 until dev.interfaceCount).any { i ->
                     val intf = dev.getInterface(i)
-                    if (intf.interfaceClass == UsbConstants.USB_CLASS_AUDIO && intf.interfaceSubclass == 0x02) {
-                        hasPlayback = true
-                    }
-                    intfDetails.add("Intf #$i: class ${intf.interfaceClass}, sub ${intf.interfaceSubclass}, proto ${intf.interfaceProtocol}")
+                    intf.interfaceClass == UsbConstants.USB_CLASS_AUDIO && intf.interfaceSubclass == 0x02
                 }
 
                 ProbedUsbDeviceInfo(
@@ -148,7 +144,6 @@ fun DiagnosticsScreen(
                     status = status,
                     lastDecision = lastDecision,
                     hasPlayback = hasPlayback,
-                    interfaceDetails = intfDetails,
                     featureUnits = featureUnits,
                     rawDescriptorHex = rawHex
                 )
@@ -168,17 +163,17 @@ fun DiagnosticsScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back"
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
+                    IconButton(onClick = { refreshTrigger++ }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                    }
                     IconButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("DAC Log", logs))
-                        Toast.makeText(context, "Log copied to clipboard", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
                     }) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy log")
                     }
@@ -214,163 +209,109 @@ fun DiagnosticsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
-                    MiuixSectionHeader(title = "SYSTEM & BUILD")
+                    HigSectionHeader(title = "ENVIRONMENT")
                     Spacer(modifier = Modifier.height(4.dp))
-                    MiuixCard {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                "Build: ${BuildConfig.BUILD_TYPE} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                "Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                "Device: ${Build.MANUFACTURER} ${Build.MODEL}",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                "Native Reset Shim: ${if (NativeBridge.isAvailable) "LOADED (libdac_reset.so)" else "UNAVAILABLE"}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (NativeBridge.isAvailable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                            )
-                            Text(
-                                "Fingerprint: ${Build.FINGERPRINT}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    HigInsetGroup {
+                        DiagRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.BUILD_TYPE}")
+                        DiagDivider()
+                        DiagRow("Device", "${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})")
+                        DiagDivider()
+                        DiagRow(
+                            "Native Shim",
+                            if (NativeBridge.isAvailable) "Loaded" else "Unavailable",
+                            if (NativeBridge.isAvailable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                        )
+                        DiagDivider()
+                        DiagRow(
+                            "Permissions",
+                            "Audio: ${if (hasRecordAudio) "OK" else "Denied"} · Notify: ${if (hasPostNotifications) "OK" else "Denied"}",
+                            if (hasRecordAudio && hasPostNotifications) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                        )
                     }
                 }
 
                 item {
-                    MiuixSectionHeader(title = "PERMISSIONS")
+                    HigSectionHeader(title = "USB DEVICES (${probedDevices.size})")
                     Spacer(modifier = Modifier.height(4.dp))
-                    MiuixCard {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                    HigInsetGroup {
+                        if (probedDevices.isEmpty()) {
                             Text(
-                                text = "RECORD_AUDIO: ${if (hasRecordAudio) "GRANTED" else "DENIED"}",
+                                text = "No USB devices detected.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (hasRecordAudio) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
                             )
-                            Text(
-                                text = "POST_NOTIFICATIONS: ${if (hasPostNotifications) "GRANTED" else "DENIED"}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (hasPostNotifications) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                }
+                        } else {
+                            probedDevices.forEachIndexed { idx, info ->
+                                val dev = info.device
+                                val vidPid = "0x%04X:0x%04X".format(dev.vendorId, dev.productId)
+                                var showRaw by remember(dev.deviceId) { mutableStateOf(false) }
 
-                item {
-                    MiuixSectionHeader(title = "USB DEVICES (${probedDevices.size})")
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MiuixCard {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Connected Hardware Probe",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                IconButton(onClick = { refreshTrigger++ }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Probe")
-                                }
-                            }
-
-                            if (probedDevices.isEmpty()) {
-                                Text(
-                                    text = "No USB devices currently enumerated by UsbManager.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                probedDevices.forEach { info ->
-                                    val dev = info.device
-                                    Surface(
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        shape = RoundedCornerShape(14.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
+                                        Text(
+                                            text = dev.productName ?: "USB Device",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = info.status.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Text(
+                                        text = "$vidPid · USB Perm: ${if (info.hasPermission) "Yes" else "No"} · Playback: ${if (info.hasPlayback) "Yes" else "No"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (info.featureUnits.isNotEmpty()) {
+                                        Text(
+                                            text = "FU: " + info.featureUnits.joinToString { "#${it.unitId} ch=${it.volumeChannels}" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    info.lastDecision?.let { ld ->
+                                        Text(
+                                            text = "${ld.first}: ${ld.second}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!info.rawDescriptorHex.isNullOrEmpty()) {
+                                        Text(
+                                            text = if (showRaw) "Hide Descriptors" else "Show Raw Descriptors (${info.rawDescriptorHex.length / 2} B)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clickable { showRaw = !showRaw }
+                                                .padding(vertical = 2.dp)
+                                        )
+                                        if (showRaw) {
                                             Text(
-                                                text = dev.productName ?: "USB Device",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "VID: 0x${dev.vendorId.toString(16).padStart(4, '0').uppercase()}  PID: 0x${dev.productId.toString(16).padStart(4, '0').uppercase()}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontFamily = FontFamily.Monospace
-                                            )
-                                            Text(
-                                                text = "USB Permission: ${if (info.hasPermission) "GRANTED" else "NOT GRANTED"}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (info.hasPermission) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
-                                            )
-                                            Text(
-                                                text = "Playback Audio Interface: ${if (info.hasPlayback) "YES" else "NO"}",
-                                                style = MaterialTheme.typography.bodySmall
-                                            )
-                                            Text(
-                                                text = "Persisted Status: ${info.status.name}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            info.lastDecision?.let { ld ->
-                                                Text(
-                                                    text = "Last Decision: ${ld.first} (${ld.second})",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            if (info.featureUnits.isNotEmpty()) {
-                                                Text(
-                                                    text = "Feature Units: " + info.featureUnits.joinToString { "ID ${it.unitId} (UAC2=${it.isUac2}, ch=${it.volumeChannels})" },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontFamily = FontFamily.Monospace
-                                                )
-                                            }
-                                            Text(
-                                                text = info.interfaceDetails.joinToString("\n"),
+                                                text = info.rawDescriptorHex,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontFamily = FontFamily.Monospace,
-                                                fontSize = 11.sp,
+                                                fontSize = 10.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
-                                            if (!info.rawDescriptorHex.isNullOrEmpty()) {
-                                                Text(
-                                                    text = "Raw Descriptors (${info.rawDescriptorHex.length} hex chars):",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    text = info.rawDescriptorHex,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 10.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
                                         }
                                     }
+                                }
+                                if (idx < probedDevices.lastIndex) {
+                                    DiagDivider()
                                 }
                             }
                         }
@@ -383,19 +324,13 @@ fun DiagnosticsScreen(
                         var testReport by remember { mutableStateOf<SelfTestReport?>(null) }
                         val scope = rememberCoroutineScope()
 
-                        MiuixSectionHeader(title = "HARDWARE SELF-TEST (DEBUG)")
+                        HigSectionHeader(title = "SELF-TEST (DEBUG)")
                         Spacer(modifier = Modifier.height(4.dp))
-                        MiuixCard {
+                        HigInsetGroup {
                             Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "Enumerates descriptors, reads pre-test volume, writes -10 dB, verifies read-back, and restores original volume.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
                                 val audioDev = probedDevices.firstOrNull { info ->
                                     (0 until info.device.interfaceCount).any { i ->
                                         info.device.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_AUDIO
@@ -415,23 +350,15 @@ fun DiagnosticsScreen(
                                     },
                                     enabled = !testRunning && audioDev != null,
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(50)
+                                    shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text(if (testRunning) "Running Self-Test..." else "Run Hardware Self-Test")
-                                }
-
-                                if (audioDev == null) {
-                                    Text(
-                                        "Connect a USB DAC with granted permission to run self-test.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
+                                    Text(if (testRunning) "Running..." else "Run Hardware Self-Test")
                                 }
 
                                 testReport?.let { report ->
                                     Text(
-                                        text = "Result: ${if (report.passed) "PASSED (Verified & Restored)" else "FAILED"}",
-                                        fontWeight = FontWeight.Bold,
+                                        text = if (report.passed) "PASSED (Restored)" else "FAILED",
+                                        fontWeight = FontWeight.SemiBold,
                                         color = if (report.passed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
                                     )
                                     report.steps.forEach { step ->
@@ -439,7 +366,7 @@ fun DiagnosticsScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Text(step.stepName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                            Text(step.stepName, style = MaterialTheme.typography.bodySmall)
                                             Text(
                                                 if (step.passed) "PASS" else "FAIL",
                                                 color = if (step.passed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
@@ -447,7 +374,6 @@ fun DiagnosticsScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
-                                        Text(step.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -456,16 +382,16 @@ fun DiagnosticsScreen(
                 }
 
                 item {
-                    MiuixSectionHeader(title = "IN-MEMORY LOGS (LAST 200 LINES)")
+                    HigSectionHeader(title = "LOGS")
                     Spacer(modifier = Modifier.height(4.dp))
-                    MiuixCard {
+                    HigInsetGroup {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp)
-                                .heightIn(max = 300.dp),
+                                .padding(12.dp)
+                                .heightIn(max = 260.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
                                 text = logs.ifBlank { "No logs recorded yet." },
@@ -488,4 +414,31 @@ fun DiagnosticsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun DiagRow(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(value, style = MaterialTheme.typography.bodySmall, color = valueColor)
+    }
+}
+
+@Composable
+private fun DiagDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 16.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant
+    )
 }

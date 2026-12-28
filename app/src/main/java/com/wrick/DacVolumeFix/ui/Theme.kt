@@ -16,113 +16,113 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-// MIUIX / HyperOS-inspired Dark Color Scheme (True OLED Black + Elevated Card Surfaces)
-private val MiuixDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF3399FF),          // Mi Blue (Dark)
+// Apple Human Interface Guidelines — Dark Mode (iOS System Colors)
+private val AppleDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF0A84FF),          // systemBlue
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF132A45),
-    onPrimaryContainer = Color(0xFF99CCFF),
-    secondary = Color(0xFF30C46E),        // HyperOS Emerald Green (Unlocked)
-    onSecondary = Color(0xFF00210D),
-    secondaryContainer = Color(0xFF122C1D),
-    onSecondaryContainer = Color(0xFF8BE8AF),
-    tertiary = Color(0xFFFF9F0A),         // HyperOS Amber (Applying / Pending)
+    primaryContainer = Color(0xFF0D2847),
+    onPrimaryContainer = Color(0xFF64B5FF),
+    secondary = Color(0xFF30D158),        // systemGreen
+    onSecondary = Color(0xFF00210A),
+    secondaryContainer = Color(0xFF0F2D18),
+    onSecondaryContainer = Color(0xFF6EE78F),
+    tertiary = Color(0xFFFF9F0A),         // systemOrange
     onTertiary = Color(0xFF2B1700),
-    tertiaryContainer = Color(0xFF33220A),
-    onTertiaryContainer = Color(0xFFFFCC80),
-    background = Color(0xFF000000),       // Pure OLED Black Canvas
-    onBackground = Color(0xFFF2F2F7),
-    surface = Color(0xFF171719),          // MIUIX Grouped Card Surface
-    onSurface = Color(0xFFF2F2F7),
-    surfaceVariant = Color(0xFF222226),   // Elevated Pill / Slider Track
-    onSurfaceVariant = Color(0xFF98989F),
-    surfaceTint = Color(0xFF3399FF),
-    outline = Color(0xFF3A3A3F),
-    outlineVariant = Color(0xFF28282D),   // Subtle Hairline Divider
-    error = Color(0xFFFF5C5C),
-    errorContainer = Color(0xFF38181A),
+    tertiaryContainer = Color(0xFF332106),
+    onTertiaryContainer = Color(0xFFFFC266),
+    background = Color(0xFF000000),       // systemGroupedBackground (dark)
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF1C1C1E),          // secondarySystemGroupedBackground
+    onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF2C2C2E),   // tertiarySystemGroupedBackground
+    onSurfaceVariant = Color(0xFF8E8E93), // secondaryLabel
+    surfaceTint = Color(0xFF0A84FF),
+    outline = Color(0xFF48484A),
+    outlineVariant = Color(0xFF38383A),   // separator (dark)
+    error = Color(0xFFFF453A),            // systemRed
+    errorContainer = Color(0xFF3A1514),
     onError = Color(0xFFFFFFFF),
-    onErrorContainer = Color(0xFFFFB3B3)
+    onErrorContainer = Color(0xFFFF8A84)
 )
 
-// MIUIX / HyperOS-inspired Light Color Scheme (Clean Neutral Canvas + Crisp White Cards)
-private val MiuixLightColorScheme = lightColorScheme(
-    primary = Color(0xFF0D84FF),          // Mi Blue (Light)
+// Apple Human Interface Guidelines — Light Mode (iOS System Colors)
+private val AppleLightColorScheme = lightColorScheme(
+    primary = Color(0xFF007AFF),          // systemBlue
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFE8F3FF),
-    onPrimaryContainer = Color(0xFF004080),
-    secondary = Color(0xFF1EA855),        // HyperOS Green (Unlocked)
+    primaryContainer = Color(0xFFE5F1FF),
+    onPrimaryContainer = Color(0xFF004999),
+    secondary = Color(0xFF34C759),        // systemGreen
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFE6F7ED),
-    onSecondaryContainer = Color(0xFF0A4D24),
-    tertiary = Color(0xFFE68600),
+    secondaryContainer = Color(0xFFE8FAED),
+    onSecondaryContainer = Color(0xFF116629),
+    tertiary = Color(0xFFFF9500),         // systemOrange
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFFFF3E0),
-    onTertiaryContainer = Color(0xFF5C3500),
-    background = Color(0xFFF7F7F7),       // MIUIX Light Gray Canvas
-    onBackground = Color(0xFF1A1A1A),
-    surface = Color(0xFFFFFFFF),          // Pure White Grouped Card
-    onSurface = Color(0xFF1A1A1A),
-    surfaceVariant = Color(0xFFF0F0F5),   // Pill / Slider Track
-    onSurfaceVariant = Color(0xFF66666E),
-    surfaceTint = Color(0xFF0D84FF),
+    tertiaryContainer = Color(0xFFFFF4E5),
+    onTertiaryContainer = Color(0xFF804B00),
+    background = Color(0xFFF2F2F7),       // systemGroupedBackground (light)
+    onBackground = Color(0xFF000000),
+    surface = Color(0xFFFFFFFF),          // secondarySystemGroupedBackground
+    onSurface = Color(0xFF000000),
+    surfaceVariant = Color(0xFFE5E5EA),   // systemGray5
+    onSurfaceVariant = Color(0xFF6C6C70), // secondaryLabel
+    surfaceTint = Color(0xFF007AFF),
     outline = Color(0xFFC7C7CC),
-    outlineVariant = Color(0xFFE8E8EE),   // Subtle Hairline Divider
-    error = Color(0xFFE53935),
-    errorContainer = Color(0xFFFFEBEE),
+    outlineVariant = Color(0xFFD1D1D6),   // separator (light)
+    error = Color(0xFFFF3B30),            // systemRed
+    errorContainer = Color(0xFFFFECEB),
     onError = Color(0xFFFFFFFF),
-    onErrorContainer = Color(0xFF7F0000)
+    onErrorContainer = Color(0xFF8F140E)
 )
 
 val AppTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
-        letterSpacing = (-0.3).sp
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.4).sp
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        fontSize = 19.sp,
+        lineHeight = 24.sp,
         letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = 0.sp
+        lineHeight = 21.sp,
+        letterSpacing = (-0.1).sp
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
+        lineHeight = 19.sp,
         letterSpacing = 0.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
+        lineHeight = 19.sp,
+        letterSpacing = 0.sp
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.sp
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.4.sp
+        letterSpacing = 0.3.sp
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -138,7 +138,7 @@ fun DacVolumeFixTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) MiuixDarkColorScheme else MiuixLightColorScheme
+    val colorScheme = if (darkTheme) AppleDarkColorScheme else AppleLightColorScheme
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
