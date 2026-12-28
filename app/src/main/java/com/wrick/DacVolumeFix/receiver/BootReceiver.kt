@@ -11,10 +11,10 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.wrick.DacVolumeFix.R
-import com.wrick.DacVolumeFix.service.DacTileService
 import com.wrick.DacVolumeFix.service.UsbUnlockService
 import com.wrick.DacVolumeFix.ui.MainActivity
 import com.wrick.DacVolumeFix.ui.UsbTrampolineActivity
+import com.wrick.DacVolumeFix.usb.DacVolumeEngine
 import com.wrick.DacVolumeFix.util.AppLogger
 
 class BootReceiver : BroadcastReceiver() {
@@ -34,7 +34,7 @@ class BootReceiver : BroadcastReceiver() {
         AppLogger.i(TAG, "BOOT_COMPLETED received. Checking for connected USB audio devices (best-effort).")
 
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        val device = DacTileService.findAudioDevice(usbManager)
+        val device = DacVolumeEngine.findAudioDevice(usbManager)
 
         if (device == null) {
             AppLogger.i(TAG, "No USB audio device enumerated at boot.")
@@ -59,25 +59,23 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun postBootFallbackNotification(context: Context, device: UsbDevice) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                UsbUnlockService.CHANNEL_ID,
-                context.getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_DEFAULT
-            )
-            nm.createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            UsbUnlockService.CHANNEL_ID,
+            context.getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        )
+        nm.createNotificationChannel(channel)
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
         }
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            BOOT_NOTIFICATION_ID,
+            launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val pendingIntent = PendingIntent.getActivity(context, 0, launchIntent, flags)
+        )
 
         val notification = NotificationCompat.Builder(context, UsbUnlockService.CHANNEL_ID)
             .setContentTitle(context.getString(R.string.notification_dac_detected_title))

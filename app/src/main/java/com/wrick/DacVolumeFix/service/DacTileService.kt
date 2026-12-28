@@ -1,9 +1,9 @@
 package com.wrick.DacVolumeFix.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -11,8 +11,11 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.wrick.DacVolumeFix.R
 import com.wrick.DacVolumeFix.data.DacRepository
+import com.wrick.DacVolumeFix.data.DeviceStatus
 import com.wrick.DacVolumeFix.ui.MainActivity
 import com.wrick.DacVolumeFix.ui.UsbTrampolineActivity
+import com.wrick.DacVolumeFix.usb.DacVolumeEngine
+import com.wrick.DacVolumeFix.usb.UsbDescriptorParser
 import com.wrick.DacVolumeFix.util.AppLogger
 
 class DacTileService : TileService() {
@@ -20,16 +23,7 @@ class DacTileService : TileService() {
     companion object {
         private const val TAG = "DacTileService"
 
-        fun findAudioDevice(usbManager: UsbManager): UsbDevice? {
-            for (device in usbManager.deviceList.values) {
-                for (i in 0 until device.interfaceCount) {
-                    if (device.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_AUDIO) {
-                        return device
-                    }
-                }
-            }
-            return null
-        }
+        fun findAudioDevice(usbManager: UsbManager): UsbDevice? = DacVolumeEngine.findAudioDevice(usbManager)
     }
 
     override fun onStartListening() {
@@ -40,7 +34,7 @@ class DacTileService : TileService() {
     private fun updateTileState() {
         val tile = qsTile ?: return
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-        val device = findAudioDevice(usbManager)
+        val device = DacVolumeEngine.findAudioDevice(usbManager)
 
         if (device == null) {
             tile.state = Tile.STATE_INACTIVE
@@ -68,7 +62,7 @@ class DacTileService : TileService() {
         super.onClick()
         val tile = qsTile ?: return
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-        val device = findAudioDevice(usbManager)
+        val device = DacVolumeEngine.findAudioDevice(usbManager)
 
         if (device == null) {
             AppLogger.i(TAG, "Tile clicked but no USB DAC connected.")
@@ -79,30 +73,13 @@ class DacTileService : TileService() {
         }
 
         val repository = DacRepository(this)
-        val hasPerm = usbManager.hasPermission(device)
-        if (!hasPerm) {
+        if (!usbManager.hasPermission(device)) {
             AppLogger.i(TAG, "Tile: NeedPermission. Launching MainActivity.")
             val launchIntent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
             }
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                launchIntent,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
-            )
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startActivityAndCollapse(pendingIntent)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(launchIntent)
-            }
+            launchActivityAndCollapse(launchIntent)
             return
         }
 
@@ -110,7 +87,7 @@ class DacTileService : TileService() {
         val conn = try { usbManager.openDevice(device) } catch (_: Exception) { null }
         if (conn == null) {
             AppLogger.w(TAG, "Tile: openDevice returned null -> Blocked. Starting UsbUnlockService.")
-            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Blocked)
+            repository.setDeviceStatus(device.vendorId, device.productId, DeviceStatus.Blocked)
             try {
                 UsbUnlockService.startForDevice(this, device)
             } catch (e: Exception) {
@@ -121,11 +98,11 @@ class DacTileService : TileService() {
 
         val rawDesc = conn.rawDescriptors
         try { conn.close() } catch (_: Exception) {}
-        val hasVolumeFu = com.wrick.DacVolumeFix.usb.UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
+        val hasVolumeFu = UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
 
         if (!hasVolumeFu) {
             AppLogger.i(TAG, "Tile: Device lacks volume Feature Unit -> Unsupported.")
-            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Unsupported)
+            repository.setDeviceStatus(device.vendorId, device.productId, DeviceStatus.Unsupported)
             return
         }
 
@@ -136,6 +113,22 @@ class DacTileService : TileService() {
             tile.updateTile()
         } catch (e: Exception) {
             AppLogger.e(TAG, "Tile failed to start UsbUnlockService: ${e.message}", e)
+        }
+    }
+
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    private fun launchActivityAndCollapse(launchIntent: Intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            startActivityAndCollapse(pendingIntent)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(launchIntent)
         }
     }
 }

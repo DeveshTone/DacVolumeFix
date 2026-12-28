@@ -1,12 +1,23 @@
 package com.wrick.DacVolumeFix.receiver
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.SystemClock
-import com.wrick.DacVolumeFix.service.DacTileService
+import androidx.core.app.NotificationCompat
+import com.wrick.DacVolumeFix.R
+import com.wrick.DacVolumeFix.data.DacRepository
+import com.wrick.DacVolumeFix.data.DeviceStatus
 import com.wrick.DacVolumeFix.service.UsbUnlockService
+import com.wrick.DacVolumeFix.ui.MainActivity
+import com.wrick.DacVolumeFix.ui.UsbTrampolineActivity
+import com.wrick.DacVolumeFix.usb.DacVolumeEngine
+import com.wrick.DacVolumeFix.usb.UsbDescriptorParser
 import com.wrick.DacVolumeFix.util.AppLogger
 
 class ApplyReceiver : BroadcastReceiver() {
@@ -15,6 +26,7 @@ class ApplyReceiver : BroadcastReceiver() {
         private const val TAG = "ApplyReceiver"
         const val ACTION_APPLY = "com.wrick.DacVolumeFix.ACTION_APPLY"
         private const val RATE_LIMIT_MS = 2000L
+        private const val FALLBACK_NOTIFICATION_ID = 1005
 
         @Volatile
         private var lastApplyTimestampMs = 0L
@@ -34,18 +46,18 @@ class ApplyReceiver : BroadcastReceiver() {
         lastApplyTimestampMs = now
 
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        val device = DacTileService.findAudioDevice(usbManager)
+        val device = DacVolumeEngine.findAudioDevice(usbManager)
 
         if (device == null) {
             AppLogger.w(TAG, "ACTION_APPLY received but no USB Audio device connected")
             return
         }
 
-        val repository = com.wrick.DacVolumeFix.data.DacRepository(context)
-        val hasPerm = usbManager.hasPermission(device)
-        if (!hasPerm) {
+        val repository = DacRepository(context)
+        if (!usbManager.hasPermission(device)) {
             AppLogger.w(TAG, "ACTION_APPLY: No permission for ${device.productName}")
-            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.NoPermission)
+            repository.setDeviceStatus(device.vendorId, device.productId, DeviceStatus.NoPermission)
+            postFallbackNotification(context, device)
             return
         }
 
@@ -53,29 +65,62 @@ class ApplyReceiver : BroadcastReceiver() {
         val conn = try { usbManager.openDevice(device) } catch (_: Exception) { null }
         if (conn == null) {
             AppLogger.w(TAG, "ACTION_APPLY: openDevice returned null -> Blocked. Starting UsbUnlockService.")
-            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Blocked)
-            try {
-                UsbUnlockService.startForDevice(context, device)
-            } catch (e: Exception) {
-                AppLogger.e(TAG, "ACTION_APPLY failed to start service: ${e.message}", e)
-            }
+            repository.setDeviceStatus(device.vendorId, device.productId, DeviceStatus.Blocked)
+            startServiceOrNotify(context, device)
             return
         }
 
         val rawDesc = conn.rawDescriptors
         try { conn.close() } catch (_: Exception) {}
-        val hasVolumeFu = com.wrick.DacVolumeFix.usb.UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
+        val hasVolumeFu = UsbDescriptorParser.hasVolumeFeatureUnits(rawDesc)
 
         if (!hasVolumeFu) {
             AppLogger.w(TAG, "ACTION_APPLY: Device lacks volume FU -> Unsupported.")
-            repository.setDeviceStatus(device.vendorId, device.productId, com.wrick.DacVolumeFix.data.DeviceStatus.Unsupported)
+            repository.setDeviceStatus(device.vendorId, device.productId, DeviceStatus.Unsupported)
             return
         }
 
+        startServiceOrNotify(context, device)
+    }
+
+    private fun startServiceOrNotify(context: Context, device: UsbDevice) {
         try {
             UsbUnlockService.startForDevice(context, device)
         } catch (e: Exception) {
-            AppLogger.e(TAG, "ACTION_APPLY failed to start service: ${e.message}", e)
+            AppLogger.e(TAG, "ACTION_APPLY failed to start foreground service: ${e.message}", e)
+            postFallbackNotification(context, device)
         }
+    }
+
+    private fun postFallbackNotification(context: Context, device: UsbDevice) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            UsbUnlockService.CHANNEL_ID,
+            context.getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        )
+        nm.createNotificationChannel(channel)
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            FALLBACK_NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification = NotificationCompat.Builder(context, UsbUnlockService.CHANNEL_ID)
+            .setContentTitle(context.getString(R.string.notification_dac_detected_title))
+            .setContentText(context.getString(R.string.notification_dac_detected_desc))
+            .setSmallIcon(R.drawable.ic_notification_dac)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+        nm.notify(FALLBACK_NOTIFICATION_ID, notification)
     }
 }

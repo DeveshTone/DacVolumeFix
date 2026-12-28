@@ -2,6 +2,7 @@ package com.wrick.DacVolumeFix.util
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.wrick.DacVolumeFix.BuildConfig
@@ -25,36 +26,47 @@ object AppLogger {
         Thread(runnable, "AppLogger-Disk").apply { isDaemon = true }
     }
 
+    private val isoFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat {
+            return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+        }
+    }
+
     @Volatile
-    private var baseDir: File? = null
+    private var logsDir: File? = null
     @Volatile
     private var primaryLogFile: File? = null
     @Volatile
     private var backupLogFile: File? = null
 
     private fun getIsoTimestamp(): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-        sdf.timeZone = TimeZone.getTimeZone("UTC")
-        return sdf.format(Date())
+        return isoFormatter.get()?.format(Date()) ?: ""
     }
 
     fun init(filesDir: File) {
-        baseDir = filesDir
-        primaryLogFile = File(filesDir, "dac_log.txt")
-        backupLogFile = File(filesDir, "dac_log.1.txt")
-        i("AppLogger", "Logger initialized. Base dir: ${filesDir.absolutePath}")
+        val dir = File(filesDir, "logs").apply { mkdirs() }
+        logsDir = dir
+        primaryLogFile = File(dir, "dac_log.txt")
+        backupLogFile = File(dir, "dac_log.1.txt")
+        i("AppLogger", "Logger initialized. Log dir: ${dir.absolutePath}")
     }
 
     fun installCrashHandler(filesDir: File) {
+        val dir = File(filesDir, "logs").apply { mkdirs() }
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
-                val crashFile = File(filesDir, "crash.txt")
+                val tsSafe = getIsoTimestamp().replace(":", "-")
+                val crashFile = File(dir, "crash-$tsSafe.txt")
                 val timestamp = getIsoTimestamp()
                 val recentLogs = getLastLines(50).joinToString("\n")
                 val content = buildString {
                     appendLine("CRASH REPORT - $timestamp")
-                    @Suppress("DEPRECATION")
+                    appendLine("App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) [${BuildConfig.BUILD_TYPE}]")
+                    appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
+                    appendLine("Fingerprint: ${Build.FINGERPRINT}")
                     appendLine("Thread: ${thread.name} (id: ${thread.id})")
                     appendLine("Throwable: ${throwable.javaClass.name}: ${throwable.message}")
                     appendLine("--- STACK TRACE ---")
@@ -141,6 +153,7 @@ object AppLogger {
 
         logExecutor.execute {
             try {
+                primary.parentFile?.mkdirs()
                 if (primary.exists() && primary.length() >= MAX_FILE_SIZE_BYTES) {
                     if (backup.exists()) {
                         backup.delete()
@@ -174,12 +187,14 @@ object AppLogger {
         synchronized(ringBuffer) {
             ringBuffer.clear()
         }
+        val dir = logsDir
         val primary = primaryLogFile
         val backup = backupLogFile
         logExecutor.execute {
             try {
                 primary?.let { if (it.exists()) it.delete() }
                 backup?.let { if (it.exists()) it.delete() }
+                dir?.listFiles()?.filter { it.name.startsWith("crash-") }?.forEach { it.delete() }
             } catch (e: Exception) {
                 Log.e("AppLogger", "Clear log error: ${e.message}")
             }

@@ -10,14 +10,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.wrick.DacVolumeFix.R
@@ -53,6 +55,7 @@ class UsbUnlockService : Service() {
     private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
     private var reApplyCount = 0
     private var reApplyJob: Job? = null
+    private var deferJob: Job? = null
 
     // B1: Store target volume in a field and update on every successful apply
     @Volatile
@@ -72,7 +75,11 @@ class UsbUnlockService : Service() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
                 }
-                if (detachedDevice == null || detachedDevice.vendorId == activeDevice?.vendorId) {
+                if (detachedDevice == null ||
+                    detachedDevice.deviceId == activeDevice?.deviceId ||
+                    (detachedDevice.vendorId == activeDevice?.vendorId &&
+                        detachedDevice.productId == activeDevice?.productId)
+                ) {
                     AppLogger.i(TAG, "Active USB DAC detached. Cleaning up service and callbacks.")
                     cleanupAndStop()
                 }
@@ -109,8 +116,6 @@ class UsbUnlockService : Service() {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
             }
         }
     }
@@ -195,7 +200,18 @@ class UsbUnlockService : Service() {
         if (device.vendorId == lastVid && device.productId == lastPid && (now - lastUnlockTimeMs) < 1000L) {
             if (repository.getDeviceStatus(device.vendorId, device.productId) == DeviceStatus.Applied) {
                 AppLogger.i(TAG, "Debounce: Skipping duplicate unlock for VID: ${device.vendorId}, PID: ${device.productId}")
-                sendCompletedBroadcast(device, targetVolumeDb)
+                val readDb = repository.getReadVolumeDb(device.vendorId, device.productId) ?: targetVolumeDb
+                finishWithStatus(
+                    device = device,
+                    targetVolumeDb = targetVolumeDb,
+                    status = DeviceStatus.Applied,
+                    decisionName = WriteMode.DoneAlready.name,
+                    reason = "Debounced duplicate unlock",
+                    title = if (targetVolumeDb == 0) "Volume Unlocked — 0 dB Full Output" else "Volume Unlocked — $targetVolumeDb dB",
+                    text = "Set $targetVolumeDb dB · read back $readDb dB",
+                    contentIntent = makeMainPendingIntent(),
+                    detailsIntent = makeDiagnosticsPendingIntent()
+                )
                 return
             }
         }
@@ -217,11 +233,7 @@ class UsbUnlockService : Service() {
                 this,
                 0,
                 permIntent,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             finishWithStatus(
                 device = device,
@@ -460,8 +472,11 @@ class UsbUnlockService : Service() {
         )
 
         if (finalResult.success) {
+            repository.setReadVolumeDb(device.vendorId, device.productId, finalResult.readVolumeDb ?: finalResult.appliedVolumeDb)
             // Setup audio playback callback for Issue #1 drift monitoring (D-5, B1, F3)
             setupPlaybackCallback(device)
+        } else {
+            repository.setReadVolumeDb(device.vendorId, device.productId, null)
         }
     }
 
@@ -522,19 +537,25 @@ class UsbUnlockService : Service() {
             contentIntent = makeMainPendingIntent()
         )
 
-        // Launch one retry when call/alarm ends
-        serviceScope.launch {
-            while (true) {
+        // Launch a single tracked retry when call/alarm/media becomes idle (max 5 minutes)
+        deferJob?.cancel()
+        deferJob = serviceScope.launch {
+            val maxAttempts = 150
+            for (attempt in 1..maxAttempts) {
                 delay(2000L)
-                if (activeDevice == null) return@launch
+                val dev = activeDevice ?: return@launch
                 val state = getAudioState()
-                if (!state.isInCall && !state.isAlarmActive) {
-                    AppLogger.i(TAG, "Call or alarm ended. Executing deferred unlock retry.")
+                if (!state.isInCall && !state.isAlarmActive && !state.mediaActive) {
+                    AppLogger.i(TAG, "Audio idle after $attempt check(s). Executing deferred unlock retry.")
                     val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-                    handleUnlock(usbManager, activeDevice, null)
-                    break
+                    val retryIntent = Intent(ACTION_UNLOCK).apply {
+                        putExtra(EXTRA_TARGET_DB, targetVolumeDb)
+                    }
+                    handleUnlock(usbManager, dev, retryIntent)
+                    return@launch
                 }
             }
+            AppLogger.w(TAG, "Deferred unlock timed out after 5 minutes while audio remained busy.")
         }
     }
 
@@ -543,14 +564,17 @@ class UsbUnlockService : Service() {
      * It reads activeTargetDb dynamically on every invocation.
      */
     private fun setupPlaybackCallback(device: UsbDevice) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!repository.isDriftGuardEnabled) {
+            AppLogger.i(TAG, "Playback drift guard disabled by user preference.")
+            return
+        }
         if (playbackCallback != null) return
 
         reApplyCount = 0
         val cb = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
-                if (reApplyCount >= 3) {
-                    AppLogger.i(TAG, "Playback callback: Re-apply cap reached (3/3). Skipping.")
+                if (reApplyCount >= 5) {
+                    AppLogger.i(TAG, "Playback callback: Re-apply cap reached (5/5). Skipping.")
                     return
                 }
 
@@ -564,86 +588,81 @@ class UsbUnlockService : Service() {
                     if (!usbManager.hasPermission(dev)) return@launch
 
                     val conn = try { usbManager.openDevice(dev) } catch (e: Exception) { null } ?: return@launch
+                    var currentVal: Int? = null
+                    var tolerance = 256
                     try {
                         val unitId = targetFeatureUnitId ?: 2
                         val intfNum = targetInterfaceNumber ?: 0
-                        val ch = targetChannel ?: 1
-                        val currentVal = DacVolumeEngine.readChannelVolume(conn, unitId, intfNum, ch)
-
-                        if (currentVal == null) {
-                            AppLogger.d(TAG, "Playback callback: readChannelVolume returned null. Skipping re-apply.")
-                            return@launch
-                        }
-
-                        val expected = (currentTargetDb * 256).toShort().toInt()
-                        if (abs(currentVal - expected) > 256) {
-                            reApplyCount++
-                            AppLogger.i(TAG, "Playback started and volume drifted (read: $currentVal, target: $expected). Automatic re-apply #$reApplyCount/3 to $currentTargetDb dB.")
-                            val applyRes = DacVolumeEngine.unlockDac(usbManager, dev, currentTargetDb, mode = WriteMode.ApplyQuiet)
-                            if (applyRes.success) {
-                                activeTargetDb = applyRes.appliedVolumeDb
-                            }
-                        }
+                        val ch = targetChannel ?: 0
+                        currentVal = DacVolumeEngine.readChannelVolume(conn, unitId, intfNum, ch)
+                        val resStep = DacVolumeEngine.readChannelResolution(conn, unitId, intfNum, ch)
+                        tolerance = maxOf(resStep ?: 256, 256)
                     } finally {
                         try { conn.close() } catch (_: Exception) {}
+                    }
+
+                    if (currentVal == null) {
+                        AppLogger.d(TAG, "Playback callback: readChannelVolume returned null (unclaimed read blocked by kernel). Skipping re-apply.")
+                        return@launch
+                    }
+
+                    val expected = (currentTargetDb * 256).toShort().toInt()
+                    if (abs(currentVal - expected) > tolerance) {
+                        reApplyCount++
+                        AppLogger.i(TAG, "Playback started and volume drifted (read: $currentVal, target: $expected). Automatic re-apply #$reApplyCount/5 to $currentTargetDb dB.")
+                        val applyRes = DacVolumeEngine.unlockDac(usbManager, dev, currentTargetDb, mode = WriteMode.ApplyQuiet)
+                        if (applyRes.success) {
+                            activeTargetDb = applyRes.appliedVolumeDb
+                            repository.setReadVolumeDb(dev.vendorId, dev.productId, applyRes.readVolumeDb ?: applyRes.appliedVolumeDb)
+                        }
                     }
                 }
             }
         }
 
         playbackCallback = cb
-        audioManager.registerAudioPlaybackCallback(cb, null)
+        audioManager.registerAudioPlaybackCallback(cb, Handler(Looper.getMainLooper()))
         AppLogger.i(TAG, "Registered AudioPlaybackCallback for volume drift monitoring.")
     }
 
     private fun getAudioState(): AudioState {
         val inCall = audioManager.mode == AudioManager.MODE_IN_CALL || audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
-        var alarmActive = false
-        var mediaActive = audioManager.isMusicActive
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val configs = audioManager.activePlaybackConfigurations
-            alarmActive = configs.any {
-                it.audioAttributes.usage == AudioAttributes.USAGE_ALARM ||
-                it.audioAttributes.usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE
-            }
-            if (!mediaActive) {
-                mediaActive = configs.any {
-                    val u = it.audioAttributes.usage
-                    u == AudioAttributes.USAGE_MEDIA || u == AudioAttributes.USAGE_GAME || u == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-                }
-            }
+        val configs = audioManager.activePlaybackConfigurations
+        val alarmActive = configs.any {
+            it.audioAttributes.usage == AudioAttributes.USAGE_ALARM ||
+            it.audioAttributes.usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE
         }
+        val hasUsbOutput = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+        }
+        val mediaPlaybackActive = configs.any {
+            val u = it.audioAttributes.usage
+            u == AudioAttributes.USAGE_MEDIA || u == AudioAttributes.USAGE_GAME || u == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        }
+        // Only treat media as active when a USB audio output is connected and media/game/nav playback is active
+        val mediaActive = hasUsbOutput && mediaPlaybackActive
         return AudioState(isInCall = inCall, isAlarmActive = alarmActive, mediaActive = mediaActive)
     }
 
     private fun findConnectedAudioDevice(usbManager: UsbManager): UsbDevice? {
-        val devices = usbManager.deviceList.values
-        for (device in devices) {
-            for (i in 0 until device.interfaceCount) {
-                val intf = device.getInterface(i)
-                if (intf.interfaceClass == UsbConstants.USB_CLASS_AUDIO) {
-                    return device
-                }
-            }
+        val device = DacVolumeEngine.findAudioDevice(usbManager)
+        if (device == null) {
+            AppLogger.w(TAG, "No USB audio device found among ${usbManager.deviceList.size} connected device(s)")
         }
-        AppLogger.w(TAG, "No USB audio device found among ${devices.size} connected device(s)")
-        return null
+        return device
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.notification_channel_desc)
-                setSound(null, null)
-                enableVibration(false)
-            }
-            notificationManager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.notification_channel_desc)
+            setSound(null, null)
+            enableVibration(false)
         }
+        notificationManager.createNotificationChannel(channel)
     }
 
     private fun buildNotification(
@@ -693,11 +712,7 @@ class UsbUnlockService : Service() {
             this,
             0,
             Intent(this, MainActivity::class.java),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
     }
 
@@ -710,11 +725,7 @@ class UsbUnlockService : Service() {
             this,
             1,
             intent,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
     }
 
@@ -724,43 +735,24 @@ class UsbUnlockService : Service() {
             putExtra(UsbManager.EXTRA_DEVICE, device)
             putExtra(EXTRA_TARGET_DB, targetVolumeDb)
         }
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(
-                this,
-                2,
-                retryIntent,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
-            )
-        } else {
-            PendingIntent.getService(
-                this,
-                2,
-                retryIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT
-            )
-        }
+        return PendingIntent.getForegroundService(
+            this,
+            2,
+            retryIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
     }
 
     private fun cleanupAndStop() {
+        deferJob?.cancel()
         reApplyJob?.cancel()
         playbackCallback?.let {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioManager.unregisterAudioPlaybackCallback(it)
-            }
+            audioManager.unregisterAudioPlaybackCallback(it)
         }
         playbackCallback = null
         activeDevice = null
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
