@@ -72,10 +72,10 @@ class UsbDescriptorParserTest {
             0x06.toByte(), // bDescriptorSubtype = FEATURE_UNIT
             0x05.toByte(), // bUnitID = 5
             0x01.toByte(), // bSourceID = 1
-            // bmaControls[0] (Master): 4 bytes, volume bit (0x02) set
-            0x02.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
-            // bmaControls[1] (Ch 1): 4 bytes, no volume control
-            0x01.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            // bmaControls[0] (Master): 4 bytes, volume bits 3..2 (0x0C = RW) + mute (0x03) = 0x0F
+            0x0F.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            // bmaControls[1] (Ch 1): 4 bytes, mute only (0x03), no volume control
+            0x03.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
             // iFeature (1 byte at end)
             0x00.toByte()
         )
@@ -123,5 +123,20 @@ class UsbDescriptorParserTest {
         assertEquals(3, fu.unitId)
         assertEquals(false, fu.isUac2)
         assertEquals(listOf(0, 1), fu.volumeChannels)
+    }
+
+    @Test
+    fun testUac2FeatureUnit_muteOnlyNotTreatedAsVolume() {
+        val syntheticUac2MuteOnly = byteArrayOf(
+            0x09.toByte(), 0x04.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            0x01.toByte(), 0x01.toByte(), 0x20.toByte(), 0x00.toByte(),
+            0x0E.toByte(), 0x24.toByte(), 0x06.toByte(), 0x02.toByte(), 0x01.toByte(),
+            0x02.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), // Mute-only (bits 1..0)
+            0x03.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), // Mute RW only
+            0x00.toByte()
+        )
+        val units = UsbDescriptorParser.findAudioFeatureUnits(syntheticUac2MuteOnly)
+        assertEquals(1, units.size)
+        assertTrue(units[0].volumeChannels.isEmpty())
     }
 }

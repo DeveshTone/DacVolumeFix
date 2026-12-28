@@ -97,23 +97,43 @@ object DacSelfTest {
                 listOf(1, 2)
             }
 
-            // STEP 2: Read pre-test initial values
+            // STEP 2: Read pre-test initial values (try quiet first, then force-claim if kernel blocks unclaimed reads)
             val preTestValues = mutableMapOf<Int, ByteArray>()
-            for (ch in candidateChannels) {
-                val buf = ByteArray(2)
-                val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
-                val res = connection.controlTransfer(REQUEST_TYPE_GET, REQUEST_CUR, value, index, buf, buf.size, TIMEOUT_MS)
-                AppLogger.d(TAG, "Self-test GET_CUR ch$ch index=0x%04X res=$res".format(index))
-                if (res >= 2) {
-                    preTestValues[ch] = buf.copyOf()
-                    val raw = (buf[0].toInt() and 0xFF) or (buf[1].toInt() shl 8)
-                    AppLogger.i(TAG, "Pre-test read on ch$ch: raw=$raw (${raw.toShort().toInt() / 256} dB)")
-                } else {
-                    AppLogger.w(TAG, "Pre-test read failed on ch$ch (res=$res)")
+            var claimedForTest = false
+            fun readPreTestChannels() {
+                for (ch in candidateChannels) {
+                    val buf = ByteArray(2)
+                    val value = (FU_VOLUME_CONTROL shl 8) or (ch and 0xFF)
+                    val res = connection.controlTransfer(REQUEST_TYPE_GET, REQUEST_CUR, value, index, buf, buf.size, TIMEOUT_MS)
+                    AppLogger.d(TAG, "Self-test GET_CUR ch$ch index=0x%04X res=$res".format(index))
+                    if (res >= 2) {
+                        preTestValues[ch] = buf.copyOf()
+                        val raw = (buf[0].toInt() and 0xFF) or (buf[1].toInt() shl 8)
+                        AppLogger.i(TAG, "Pre-test read on ch$ch: raw=$raw (${DacVolumeEngine.fixedPointToDbRounded(raw.toShort().toInt())} dB)")
+                    } else {
+                        AppLogger.w(TAG, "Pre-test read failed on ch$ch (res=$res)")
+                    }
+                }
+            }
+
+            readPreTestChannels()
+            if (preTestValues.isEmpty()) {
+                claimedForTest = try {
+                    connection.claimInterface(controlIntf, true)
+                } catch (_: Exception) {
+                    false
+                }
+                if (claimedForTest) {
+                    AppLogger.i(TAG, "Self-test claimed AudioControl interface for hardware verification")
+                    readPreTestChannels()
                 }
             }
 
             if (preTestValues.isEmpty()) {
+                if (claimedForTest) {
+                    try { connection.releaseInterface(controlIntf) } catch (_: Exception) {}
+                    if (NativeBridge.isAvailable) NativeBridge.resetDevice(connection.fileDescriptor)
+                }
                 steps.add(SelfTestStepResult("Read Pre-Test Volume (GET_CUR)", false, "Failed to read initial volume on any channel"))
                 return@withContext SelfTestReport(devName, vidHex, pidHex, steps, false, false)
             }
@@ -140,13 +160,15 @@ object DacSelfTest {
                 val expectedFixed = (testTargetDb * 256).toShort().toInt()
                 var comparePassed = writeSuccess
                 for (ch in activeChannels) {
+                    val resStep = DacVolumeEngine.readChannelResolution(connection, fu.unitId, controlIntf.id, ch, REQUEST_TYPE_GET)
+                    val tolerance = maxOf(resStep ?: 256, 256)
                     val readRaw = DacVolumeEngine.readChannelVolume(connection, fu.unitId, controlIntf.id, ch, REQUEST_TYPE_GET)
-                    AppLogger.i(TAG, "Self-test verify read-back ch$ch: readRaw=$readRaw, expected=$expectedFixed")
-                    if (readRaw == null || abs(readRaw - expectedFixed) > 256) {
+                    AppLogger.i(TAG, "Self-test verify read-back ch$ch: readRaw=$readRaw, expected=$expectedFixed, tol=$tolerance")
+                    if (readRaw == null || abs(readRaw - expectedFixed) > tolerance) {
                         comparePassed = false
                     }
                 }
-                steps.add(SelfTestStepResult("Compare Read-Back (GET_CUR)", comparePassed, if (comparePassed) "Verified within 1 dB tolerance" else "Read-back mismatch"))
+                steps.add(SelfTestStepResult("Compare Read-Back (GET_CUR)", comparePassed, if (comparePassed) "Verified within resolution tolerance" else "Read-back mismatch"))
 
             } finally {
                 // STEP 5: RESTORE original values - GUARANTEED to execute on both success and failure
@@ -162,10 +184,20 @@ object DacSelfTest {
                 // Confirm restoration
                 for ((ch, origBytes) in preTestValues) {
                     val origFixed = ((origBytes[0].toInt() and 0xFF) or (origBytes[1].toInt() shl 8)).toShort().toInt()
+                    val resStep = DacVolumeEngine.readChannelResolution(connection, fu.unitId, controlIntf.id, ch, REQUEST_TYPE_GET)
+                    val tolerance = maxOf(resStep ?: 256, 256)
                     val verifyRaw = DacVolumeEngine.readChannelVolume(connection, fu.unitId, controlIntf.id, ch, REQUEST_TYPE_GET)
                     AppLogger.i(TAG, "Restore verification on ch$ch: verifyRaw=$verifyRaw, expected=$origFixed")
-                    if (verifyRaw == null || abs(verifyRaw - origFixed) > 256) {
+                    if (verifyRaw == null || abs(verifyRaw - origFixed) > tolerance) {
                         allRestored = false
+                    }
+                }
+
+                if (claimedForTest) {
+                    try { connection.releaseInterface(controlIntf) } catch (_: Exception) {}
+                    if (NativeBridge.isAvailable) {
+                        val resetRes = NativeBridge.resetDevice(connection.fileDescriptor)
+                        AppLogger.i(TAG, "Self-test kernel driver re-bind reset returned: $resetRes")
                     }
                 }
 

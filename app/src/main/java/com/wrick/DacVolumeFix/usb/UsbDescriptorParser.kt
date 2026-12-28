@@ -73,9 +73,10 @@ object UsbDescriptorParser {
                             val controlOffset = offset + 5 + (ch * 4)
                             if (controlOffset + 4 <= offset + length) {
                                 val controlByte = rawDescriptors[controlOffset].toInt() and 0xFF
-                                // In UAC2: Bits 3..2 define Volume Control (0b01 = read-only, 0b11 = read/write -> 0x0C).
-                                // Retain 0x02 check for compatibility.
-                                if ((controlByte and 0x0C) != 0 || (controlByte and 0x02) != 0) {
+                                // UAC 2.0 spec §4.7.2.8: Bits 3..2 define Volume Control
+                                // (0b01 = read-only, 0b11 = read/write -> mask 0x0C).
+                                // Bits 1..0 (0x03) are Mute Control, not Volume.
+                                if ((controlByte and 0x0C) != 0) {
                                     volumeChannels.add(ch)
                                 }
                             }
@@ -100,15 +101,18 @@ object UsbDescriptorParser {
                         }
                     }
 
-                    AppLogger.i(TAG, "Found Feature Unit ID: $unitId on Interface #$currentInterfaceNumber (UAC2=$isUac2, volumeChannels=$volumeChannels)")
-                    results.add(
-                        ParsedFeatureUnit(
-                            unitId = unitId,
-                            interfaceNumber = currentInterfaceNumber,
-                            isUac2 = isUac2,
-                            volumeChannels = volumeChannels
+                    val alreadyParsed = results.any { it.unitId == unitId && it.interfaceNumber == currentInterfaceNumber }
+                    if (!alreadyParsed) {
+                        AppLogger.i(TAG, "Found Feature Unit ID: $unitId on Interface #$currentInterfaceNumber (UAC2=$isUac2, volumeChannels=$volumeChannels)")
+                        results.add(
+                            ParsedFeatureUnit(
+                                unitId = unitId,
+                                interfaceNumber = currentInterfaceNumber,
+                                isUac2 = isUac2,
+                                volumeChannels = volumeChannels
+                            )
                         )
-                    )
+                    }
                 }
             }
 

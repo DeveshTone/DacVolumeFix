@@ -53,6 +53,21 @@ object DacVolumeEngine {
         return byteArrayOf(lowByte, highByte)
     }
 
+    fun fixedPointToDbRounded(fixedPoint: Int): Int {
+        return kotlin.math.round(fixedPoint / 256.0).toInt()
+    }
+
+    fun findAudioDevice(usbManager: UsbManager): UsbDevice? {
+        for (device in usbManager.deviceList.values) {
+            for (i in 0 until device.interfaceCount) {
+                if (device.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_AUDIO) {
+                    return device
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Executes DAC unlock targeting Audio Feature Units.
      * F1:
@@ -431,6 +446,7 @@ object DacVolumeEngine {
      * USBDEVFS_RESET, but through public API that is not on ART's blocklist.
      */
     private fun rebindKernelDriver(connection: UsbDeviceConnection, device: UsbDevice): Boolean {
+        if (device.configurationCount <= 0) return false
         val config = device.getConfiguration(0)
         return try {
             val ok = connection.setConfiguration(config)
@@ -611,14 +627,20 @@ object DacVolumeEngine {
                     if (abs(readRaw - expectedFixedPoint) <= tolerance) {
                         AppLogger.i(TAG, "Channel $ch verified on unit=${fu.unitId} (readRaw=$readRaw)")
                         verifiedCount++
-                        if (sampleReadDb == null) sampleReadDb = readRaw / 256
+                        if (sampleReadDb == null) sampleReadDb = fixedPointToDbRounded(readRaw)
                     } else {
                         AppLogger.w(TAG, "Channel $ch read-back mismatch on unit=${fu.unitId}: readRaw=$readRaw, expected=$expectedFixedPoint")
                         anyReadMismatch = true
                     }
+                } else if (ch in fu.volumeChannels) {
+                    AppLogger.w(TAG, "Declared channel $ch read-back returned null on unit=${fu.unitId}")
+                    anyReadMismatch = true
                 }
             } else {
                 AppLogger.d(TAG, "Channel $ch SET_CUR rejected (res=$res) on unit=${fu.unitId}")
+                if (ch in fu.volumeChannels) {
+                    anyReadMismatch = true
+                }
             }
         }
 

@@ -9,11 +9,12 @@ class DacApplication : Application() {
         super.onCreate()
         AppLogger.init(filesDir)
         AppLogger.installCrashHandler(filesDir)
-        // Needed before Strategy 4's USBDEVFS_RESET; applied up front so a ROM
-        // that blocks it shows up in the log immediately, not mid-unlock.
-        HiddenApiBypass.ensure()
         val nativeLoaded = com.wrick.DacVolumeFix.usb.NativeBridge.isAvailable
         AppLogger.i("DacApplication", "NativeBridge isAvailable=$nativeLoaded")
+        if (!nativeLoaded) {
+            // Only attempt hidden-API reflection fallback when the native reset shim isn't available.
+            HiddenApiBypass.ensure()
+        }
         AppLogger.i("DacApplication", "DacApplication initialized")
     }
 }

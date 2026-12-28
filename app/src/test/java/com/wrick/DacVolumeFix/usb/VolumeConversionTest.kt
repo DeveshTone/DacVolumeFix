@@ -39,4 +39,12 @@ class VolumeConversionTest {
         val expectedBytes = DacVolumeEngine.dbToUacVolumeBytes(0)
         assertArrayEquals(expectedBytes, clampedBytes)
     }
+
+    @Test
+    fun fixedPointToDbRounded_roundsNearestDb() {
+        assertEquals(0, DacVolumeEngine.fixedPointToDbRounded(0))
+        assertEquals(-1, DacVolumeEngine.fixedPointToDbRounded(-255))
+        assertEquals(-10, DacVolumeEngine.fixedPointToDbRounded(-2560))
+        assertEquals(-20, DacVolumeEngine.fixedPointToDbRounded(-5120))
+    }
 }
