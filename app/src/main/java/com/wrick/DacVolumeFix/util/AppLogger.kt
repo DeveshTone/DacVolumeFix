@@ -10,18 +10,23 @@ import java.io.File
 import java.io.FileWriter
 import java.io.PrintWriter
 import java.text.SimpleDateFormat
-import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 object AppLogger {
 
     private const val MAX_BUFFER_ENTRIES = 200
     private const val MAX_FILE_SIZE_BYTES = 256 * 1024L // 256 KB rotation limit
+    private const val MAX_CRASH_FILES = 5
 
-    private val ringBuffer = ArrayDeque<String>(MAX_BUFFER_ENTRIES)
+    // Lock-free deque avoids any deadlock inside Thread.UncaughtExceptionHandler
+    private val ringBuffer = ConcurrentLinkedDeque<String>()
+    private val ringCount = AtomicInteger(0)
+
     private val logExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "AppLogger-Disk").apply { isDaemon = true }
     }
@@ -46,7 +51,7 @@ object AppLogger {
     }
 
     fun init(filesDir: File) {
-        val dir = File(filesDir, "logs").apply { mkdirs() }
+        val dir = File(filesDir, "logs")
         logsDir = dir
         primaryLogFile = File(dir, "dac_log.txt")
         backupLogFile = File(dir, "dac_log.1.txt")
@@ -54,10 +59,11 @@ object AppLogger {
     }
 
     fun installCrashHandler(filesDir: File) {
-        val dir = File(filesDir, "logs").apply { mkdirs() }
+        val dir = File(filesDir, "logs")
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
+                dir.mkdirs()
                 val tsSafe = getIsoTimestamp().replace(":", "-")
                 val crashFile = File(dir, "crash-$tsSafe.txt")
                 val timestamp = getIsoTimestamp()
@@ -67,7 +73,7 @@ object AppLogger {
                     appendLine("App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) [${BuildConfig.BUILD_TYPE}]")
                     appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
                     appendLine("Fingerprint: ${Build.FINGERPRINT}")
-                    appendLine("Thread: ${thread.name} (id: ${thread.id})")
+                    appendLine("Thread: ${thread.name} (priority=${thread.priority})")
                     appendLine("Throwable: ${throwable.javaClass.name}: ${throwable.message}")
                     appendLine("--- STACK TRACE ---")
                     appendLine(throwable.stackTraceToString())
@@ -75,6 +81,13 @@ object AppLogger {
                     appendLine(recentLogs)
                 }
                 crashFile.writeText(content)
+
+                // Prune older crash files beyond MAX_CRASH_FILES
+                val crashFiles = dir.listFiles { f -> f.name.startsWith("crash-") && f.name.endsWith(".txt") }
+                    ?.sortedByDescending { it.lastModified() }
+                if (crashFiles != null && crashFiles.size > MAX_CRASH_FILES) {
+                    crashFiles.drop(MAX_CRASH_FILES).forEach { it.delete() }
+                }
             } catch (e: Exception) {
                 Log.e("AppLogger", "Failed to write crash log: ${e.message}", e)
             } finally {
@@ -83,10 +96,6 @@ object AppLogger {
         }
     }
 
-    /**
-     * Required transition log format (D-11):
-     * <iso8601>|<state>|<vid>|<pid>|<unit>|<ch>|<wrote>|<read>|<strategy>|<reason>
-     */
     fun logTransition(
         state: String,
         vid: Int,
@@ -114,38 +123,33 @@ object AppLogger {
     }
 
     fun d(tag: String, msg: String) {
-        if (BuildConfig.DEBUG) {
-            try { Log.d(tag, msg) } catch (_: Throwable) {}
-        }
-        val entry = "${getIsoTimestamp()} D/$tag: $msg"
-        recordEntry(entry)
+        if (!BuildConfig.DEBUG) return
+        try { Log.d(tag, msg) } catch (_: Throwable) {}
+        recordEntry("${getIsoTimestamp()} D/$tag: $msg")
     }
 
     fun i(tag: String, msg: String) {
         try { Log.i(tag, msg) } catch (_: Throwable) {}
-        val entry = "${getIsoTimestamp()} I/$tag: $msg"
-        recordEntry(entry)
+        recordEntry("${getIsoTimestamp()} I/$tag: $msg")
     }
 
     fun w(tag: String, msg: String) {
         try { Log.w(tag, msg) } catch (_: Throwable) {}
-        val entry = "${getIsoTimestamp()} W/$tag: $msg"
-        recordEntry(entry)
+        recordEntry("${getIsoTimestamp()} W/$tag: $msg")
     }
 
     fun e(tag: String, msg: String, tr: Throwable? = null) {
         try { Log.e(tag, msg, tr) } catch (_: Throwable) {}
         val stack = tr?.let { "\n" + it.stackTraceToString() } ?: ""
-        val entry = "${getIsoTimestamp()} E/$tag: $msg$stack"
-        recordEntry(entry)
+        recordEntry("${getIsoTimestamp()} E/$tag: $msg$stack")
     }
 
     private fun recordEntry(entry: String) {
-        synchronized(ringBuffer) {
-            if (ringBuffer.size >= MAX_BUFFER_ENTRIES) {
-                ringBuffer.removeFirst()
+        ringBuffer.addLast(entry)
+        if (ringCount.incrementAndGet() > MAX_BUFFER_ENTRIES) {
+            if (ringBuffer.pollFirst() != null) {
+                ringCount.decrementAndGet()
             }
-            ringBuffer.addLast(entry)
         }
 
         val primary = primaryLogFile ?: return
@@ -158,7 +162,9 @@ object AppLogger {
                     if (backup.exists()) {
                         backup.delete()
                     }
-                    primary.renameTo(backup)
+                    if (!primary.renameTo(backup)) {
+                        primary.delete()
+                    }
                 }
 
                 PrintWriter(FileWriter(primary, true)).use { out ->
@@ -171,22 +177,17 @@ object AppLogger {
     }
 
     fun getLog(): String {
-        return synchronized(ringBuffer) {
-            ringBuffer.joinToString("\n")
-        }
+        return ringBuffer.joinToString("\n")
     }
 
     fun getLastLines(count: Int): List<String> {
-        return synchronized(ringBuffer) {
-            val list = ringBuffer.toList()
-            if (list.size <= count) list else list.takeLast(count)
-        }
+        val list = ringBuffer.toList()
+        return if (list.size <= count) list else list.takeLast(count)
     }
 
     fun clearLog() {
-        synchronized(ringBuffer) {
-            ringBuffer.clear()
-        }
+        ringBuffer.clear()
+        ringCount.set(0)
         val dir = logsDir
         val primary = primaryLogFile
         val backup = backupLogFile
@@ -205,27 +206,29 @@ object AppLogger {
 
     fun shareLog(context: Context) {
         val file = primaryLogFile ?: return
-        if (!file.exists()) {
-            w("AppLogger", "No log file to share")
-            return
-        }
-        try {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        logExecutor.execute {
+            if (!file.exists()) {
+                w("AppLogger", "No log file to share")
+                return@execute
             }
-            context.startActivity(Intent.createChooser(intent, "Share DAC Log").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-        } catch (e: Exception) {
-            e("AppLogger", "Failed to share log file: ${e.message}", e)
+            try {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share DAC Log").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            } catch (e: Exception) {
+                e("AppLogger", "Failed to share log file: ${e.message}", e)
+            }
         }
     }
 }

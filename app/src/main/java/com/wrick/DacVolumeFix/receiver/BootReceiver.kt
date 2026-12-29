@@ -8,9 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.wrick.DacVolumeFix.R
+import com.wrick.DacVolumeFix.data.DacRepository
 import com.wrick.DacVolumeFix.service.UsbUnlockService
 import com.wrick.DacVolumeFix.ui.MainActivity
 import com.wrick.DacVolumeFix.ui.UsbTrampolineActivity
@@ -29,8 +29,12 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        // Note: deviceList may not be populated immediately at BOOT_COMPLETED on all devices/OEMs;
-        // this is a best-effort attach handler for DACs plugged in during device boot.
+        val repository = DacRepository(context)
+        if (!repository.isAutoApplyEnabled) {
+            AppLogger.i(TAG, "BOOT_COMPLETED ignored: Auto-apply is disabled.")
+            return
+        }
+
         AppLogger.i(TAG, "BOOT_COMPLETED received. Checking for connected USB audio devices (best-effort).")
 
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -49,26 +53,31 @@ class BootReceiver : BroadcastReceiver() {
                 UsbUnlockService.startForDevice(context, device)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "Failed to start UsbUnlockService at boot: ${e.message}", e)
-                postBootFallbackNotification(context, device)
+                postBootFallbackNotification(context, device, needsPermission = false)
             }
         } else {
             AppLogger.i(TAG, "No USB permission at boot for ${device.productName}. Posting fallback notification.")
-            postBootFallbackNotification(context, device)
+            postBootFallbackNotification(context, device, needsPermission = true)
         }
     }
 
-    private fun postBootFallbackNotification(context: Context, device: UsbDevice) {
+    private fun postBootFallbackNotification(context: Context, device: UsbDevice, needsPermission: Boolean) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             UsbUnlockService.CHANNEL_ID,
             context.getString(R.string.notification_channel_name),
             NotificationManager.IMPORTANCE_LOW
-        )
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+        }
         nm.createNotificationChannel(channel)
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (needsPermission) {
+                putExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE, device)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -79,11 +88,15 @@ class BootReceiver : BroadcastReceiver() {
 
         val notification = NotificationCompat.Builder(context, UsbUnlockService.CHANNEL_ID)
             .setContentTitle(context.getString(R.string.notification_dac_detected_title))
-            .setContentText(context.getString(R.string.notification_dac_detected_desc))
+            .setContentText(
+                if (needsPermission) context.getString(R.string.notification_tap_allow_usb)
+                else context.getString(R.string.notification_dac_detected_desc)
+            )
             .setSmallIcon(R.drawable.ic_notification_dac)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setTimeoutAfter(20000L)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
         nm.notify(BOOT_NOTIFICATION_ID, notification)
