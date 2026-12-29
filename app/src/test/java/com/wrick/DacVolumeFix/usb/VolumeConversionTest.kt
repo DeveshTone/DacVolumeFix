@@ -43,8 +43,15 @@ class VolumeConversionTest {
     @Test
     fun fixedPointToDbRounded_roundsNearestDb() {
         assertEquals(0, DacVolumeEngine.fixedPointToDbRounded(0))
+        assertEquals(-1, DacVolumeEngine.fixedPointToDbRounded(-128))
         assertEquals(-1, DacVolumeEngine.fixedPointToDbRounded(-255))
         assertEquals(-10, DacVolumeEngine.fixedPointToDbRounded(-2560))
         assertEquals(-20, DacVolumeEngine.fixedPointToDbRounded(-5120))
+    }
+
+    @Test
+    fun extremeValues_clampCleanly() {
+        assertArrayEquals(DacVolumeEngine.dbToUacVolumeBytes(-80), DacVolumeEngine.dbToUacVolumeBytes(Int.MIN_VALUE))
+        assertArrayEquals(DacVolumeEngine.dbToUacVolumeBytes(0), DacVolumeEngine.dbToUacVolumeBytes(Int.MAX_VALUE))
     }
 }

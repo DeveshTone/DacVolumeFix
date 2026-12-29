@@ -125,4 +125,28 @@ class UnlockDecisionTest {
         )
         assertEquals(WriteMode.DoneAlready, mode)
     }
+
+    @Test
+    fun testDoneAlready_whenStatusAppliedAndQuietNotRetried() {
+        val mode = decide(
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
+            deviceStatus = DeviceStatus.Applied,
+            quietWriteResult = null,
+            audioState = idleAudio
+        )
+        assertEquals(WriteMode.DoneAlready, mode)
+    }
+
+    @Test
+    fun testPrecedence_fatalErrorBeatsIdleAndQuiet() {
+        val mode = decide(
+            hasPermission = true,
+            hasVolumeFeatureUnit = true,
+            quietWriteResult = true,
+            audioState = idleAudio,
+            isFatalError = true
+        )
+        assertEquals(WriteMode.Stop, mode)
+    }
 }

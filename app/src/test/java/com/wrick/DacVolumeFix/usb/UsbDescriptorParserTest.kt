@@ -139,4 +139,56 @@ class UsbDescriptorParserTest {
         assertEquals(1, units.size)
         assertTrue(units[0].volumeChannels.isEmpty())
     }
+
+    @Test
+    fun testUac2FeatureUnit_readOnlyVolumeIgnored() {
+        val syntheticUac2ReadOnly = byteArrayOf(
+            0x09.toByte(), 0x04.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            0x01.toByte(), 0x01.toByte(), 0x20.toByte(), 0x00.toByte(),
+            0x0E.toByte(), 0x24.toByte(), 0x06.toByte(), 0x02.toByte(), 0x01.toByte(),
+            0x04.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), // Volume RO (0b01 << 2)
+            0x0C.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), // Volume RW (0b11 << 2)
+            0x00.toByte()
+        )
+        val units = UsbDescriptorParser.findAudioFeatureUnits(syntheticUac2ReadOnly)
+        assertEquals(1, units.size)
+        assertEquals(listOf(1), units[0].volumeChannels)
+    }
+
+    @Test
+    fun testMalformedAndNullDescriptors_handledSafely() {
+        assertTrue(UsbDescriptorParser.findAudioFeatureUnits(null).isEmpty())
+        assertTrue(UsbDescriptorParser.findAudioFeatureUnits(byteArrayOf()).isEmpty())
+        // Zero length guard (must not infinite loop)
+        assertTrue(UsbDescriptorParser.findAudioFeatureUnits(byteArrayOf(0x00, 0x04, 0x00)).isEmpty())
+        // Truncated length
+        assertTrue(UsbDescriptorParser.findAudioFeatureUnits(byteArrayOf(0x20, 0x04, 0x00)).isEmpty())
+    }
+
+    @Test
+    fun testUac1ControlSizeZero_yieldsNoVolumeChannels() {
+        val uac1SizeZero = byteArrayOf(
+            0x09.toByte(), 0x04.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            0x01.toByte(), 0x01.toByte(), 0x00.toByte(), 0x00.toByte(),
+            0x08.toByte(), 0x24.toByte(), 0x06.toByte(), 0x02.toByte(), 0x01.toByte(),
+            0x00.toByte(), // bControlSize = 0
+            0x02.toByte(), // non-control trailing byte must not be read as control
+            0x00.toByte()
+        )
+        val units = UsbDescriptorParser.findAudioFeatureUnits(uac1SizeZero)
+        assertEquals(1, units.size)
+        assertTrue(units[0].volumeChannels.isEmpty())
+        assertEquals(false, UsbDescriptorParser.hasVolumeFeatureUnits(uac1SizeZero))
+    }
+
+    @Test
+    fun testUac3Interface_notMisparsedAsUac1() {
+        val uac3 = byteArrayOf(
+            0x09.toByte(), 0x04.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
+            0x01.toByte(), 0x01.toByte(), 0x30.toByte(), 0x00.toByte(),
+            0x0A.toByte(), 0x24.toByte(), 0x06.toByte(), 0x02.toByte(), 0x01.toByte(),
+            0x01.toByte(), 0x02.toByte(), 0x02.toByte(), 0x02.toByte(), 0x00.toByte()
+        )
+        assertTrue(UsbDescriptorParser.findAudioFeatureUnits(uac3).isEmpty())
+    }
 }
