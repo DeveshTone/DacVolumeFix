@@ -81,6 +81,7 @@ class UsbUnlockService : Service() {
                         detachedDevice.productId == activeDevice?.productId)
                 ) {
                     AppLogger.i(TAG, "Active USB DAC detached. Cleaning up service and callbacks.")
+                    notificationManager.cancel(RESULT_NOTIFICATION_ID)
                     cleanupAndStop()
                 }
             }
@@ -91,12 +92,13 @@ class UsbUnlockService : Service() {
         private const val TAG = "UsbUnlockService"
         const val CHANNEL_ID = "dac_volume_unlock_channel"
 
-        // B4: One single notification ID for the whole service lifetime
         const val NOTIFICATION_ID = 1001
         const val ONGOING_NOTIFICATION_ID = NOTIFICATION_ID
-        const val COMPLETED_NOTIFICATION_ID = NOTIFICATION_ID
+        const val COMPLETED_NOTIFICATION_ID = 1002
+        const val RESULT_NOTIFICATION_ID = 1002
 
         const val ACTION_UNLOCK = "com.wrick.DacVolumeFix.ACTION_UNLOCK"
+        const val ACTION_STOP_MONITOR = "com.wrick.DacVolumeFix.ACTION_STOP_MONITOR"
         const val ACTION_UNLOCK_COMPLETED = "com.wrick.DacVolumeFix.ACTION_UNLOCK_COMPLETED"
         const val EXTRA_TARGET_DB = "extra_target_db"
 
@@ -134,7 +136,13 @@ class UsbUnlockService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        AppLogger.i(TAG, "UsbUnlockService onStartCommand received")
+        AppLogger.i(TAG, "UsbUnlockService onStartCommand received: ${intent?.action}")
+
+        if (intent?.action == ACTION_STOP_MONITOR) {
+            AppLogger.i(TAG, "Stopping background drift monitor on user request.")
+            cleanupAndStop()
+            return START_NOT_STICKY
+        }
 
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -458,6 +466,16 @@ class UsbUnlockService : Service() {
             "${finalResult.deviceName}: ${finalResult.message}"
         }
 
+        val keepAlive = finalResult.success && repository.isDriftGuardEnabled
+        if (finalResult.success) {
+            repository.setReadVolumeDb(device.vendorId, device.productId, finalResult.readVolumeDb ?: finalResult.appliedVolumeDb)
+            if (keepAlive) {
+                setupPlaybackCallback(device)
+            }
+        } else {
+            repository.setReadVolumeDb(device.vendorId, device.productId, null)
+        }
+
         finishWithStatus(
             device = device,
             targetVolumeDb = targetVolumeDb,
@@ -468,22 +486,16 @@ class UsbUnlockService : Service() {
             text = text,
             contentIntent = makeMainPendingIntent(),
             detailsIntent = makeDiagnosticsPendingIntent(),
-            retryIntent = if (!finalResult.success) makeRetryPendingIntent(device, targetVolumeDb) else null
+            retryIntent = if (!finalResult.success) makeRetryPendingIntent(device, targetVolumeDb) else null,
+            keepAliveForMonitor = keepAlive,
+            autoDismissMs = if (finalResult.success) 5000L else 15000L
         )
-
-        if (finalResult.success) {
-            repository.setReadVolumeDb(device.vendorId, device.productId, finalResult.readVolumeDb ?: finalResult.appliedVolumeDb)
-            // Setup audio playback callback for Issue #1 drift monitoring (D-5, B1, F3)
-            setupPlaybackCallback(device)
-        } else {
-            repository.setReadVolumeDb(device.vendorId, device.productId, null)
-        }
     }
 
     /**
-     * B2 & B4: Centralized exit completion helper.
      * Updates repository status, sends ACTION_UNLOCK_COMPLETED broadcast,
-     * and updates foreground notification using NOTIFICATION_ID (1001).
+     * posts a dismissible/auto-expiring result notification (RESULT_NOTIFICATION_ID),
+     * and stops the foreground service immediately unless keepAliveForMonitor or keepAliveDeferred is true.
      */
     private fun finishWithStatus(
         device: UsbDevice,
@@ -495,22 +507,53 @@ class UsbUnlockService : Service() {
         text: String,
         contentIntent: PendingIntent = makeMainPendingIntent(),
         detailsIntent: PendingIntent? = null,
-        retryIntent: PendingIntent? = null
+        retryIntent: PendingIntent? = null,
+        keepAliveForMonitor: Boolean = false,
+        keepAliveDeferred: Boolean = false,
+        autoDismissMs: Long? = 5000L
     ) {
         repository.setDeviceStatus(device.vendorId, device.productId, status)
         repository.setLastDecision(device.vendorId, device.productId, decisionName, reason)
         sendCompletedBroadcast(device, targetVolumeDb)
 
-        val notif = buildNotification(
+        if (keepAliveDeferred) {
+            val notif = buildNotification(
+                title = title,
+                text = text,
+                contentIntent = contentIntent,
+                detailsIntent = detailsIntent,
+                retryIntent = retryIntent,
+                ongoing = false
+            )
+            updateForegroundNotification(notif)
+            AppLogger.i(TAG, "finishWithStatus (deferred): [$status] $title — $text")
+            return
+        }
+
+        // Always post result as a normal swipeable/auto-expiring notification so it never persists for hours
+        val resultNotif = buildNotification(
             title = title,
             text = text,
             contentIntent = contentIntent,
             detailsIntent = detailsIntent,
             retryIntent = retryIntent,
-            ongoing = false
+            ongoing = false,
+            timeoutMs = autoDismissMs
         )
-        updateForegroundNotification(notif)
-        AppLogger.i(TAG, "finishWithStatus: [$status] $title — $text")
+        notificationManager.notify(RESULT_NOTIFICATION_ID, resultNotif)
+        AppLogger.i(TAG, "finishWithStatus: [$status] $title — $text (keepAlive=$keepAliveForMonitor)")
+
+        if (keepAliveForMonitor) {
+            val monitorNotif = buildNotification(
+                title = "DacVolumeFix",
+                text = "Playback Drift Guard active for ${device.productName ?: "USB DAC"}",
+                contentIntent = makeMainPendingIntent(),
+                ongoing = true
+            )
+            updateForegroundNotification(monitorNotif)
+        } else {
+            cleanupAndStop()
+        }
     }
 
     private fun sendCompletedBroadcast(device: UsbDevice, targetVolumeDb: Int) {
@@ -534,7 +577,8 @@ class UsbUnlockService : Service() {
             reason = "Call or alarm active — deferring volume write",
             title = "DacVolumeFix",
             text = getString(R.string.notification_deferred_desc),
-            contentIntent = makeMainPendingIntent()
+            contentIntent = makeMainPendingIntent(),
+            keepAliveDeferred = true
         )
 
         // Launch a single tracked retry when call/alarm/media becomes idle (max 5 minutes)
@@ -556,6 +600,7 @@ class UsbUnlockService : Service() {
                 }
             }
             AppLogger.w(TAG, "Deferred unlock timed out after 5 minutes while audio remained busy.")
+            cleanupAndStop()
         }
     }
 
@@ -671,7 +716,8 @@ class UsbUnlockService : Service() {
         contentIntent: PendingIntent,
         detailsIntent: PendingIntent? = null,
         retryIntent: PendingIntent? = null,
-        ongoing: Boolean = false
+        ongoing: Boolean = false,
+        timeoutMs: Long? = null
     ): Notification {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -681,6 +727,10 @@ class UsbUnlockService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
+
+        timeoutMs?.let {
+            builder.setTimeoutAfter(it)
+        }
 
         detailsIntent?.let {
             builder.addAction(0, "Details", it)

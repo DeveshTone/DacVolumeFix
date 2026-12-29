@@ -34,7 +34,7 @@ class DacRepository(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_AUTO_APPLY, value) }
 
     var isDriftGuardEnabled: Boolean
-        get() = prefs.getBoolean(KEY_DRIFT_GUARD, true)
+        get() = prefs.getBoolean(KEY_DRIFT_GUARD, false)
         set(value) = prefs.edit { putBoolean(KEY_DRIFT_GUARD, value) }
 
     fun getDeviceStatus(vendorId: Int, productId: Int): DeviceStatus {

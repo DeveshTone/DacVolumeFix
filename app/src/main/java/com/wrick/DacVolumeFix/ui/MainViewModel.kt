@@ -50,6 +50,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDriftGuard(enabled: Boolean) {
         repository.isDriftGuardEnabled = enabled
         _isDriftGuardEnabled.value = enabled
+        if (!enabled) {
+            val app = getApplication<Application>()
+            val stopIntent = android.content.Intent(app, UsbUnlockService::class.java).apply {
+                action = UsbUnlockService.ACTION_STOP_MONITOR
+            }
+            try {
+                app.startService(stopIntent)
+            } catch (_: Exception) {}
+        }
     }
 
     fun refreshDeviceState() {

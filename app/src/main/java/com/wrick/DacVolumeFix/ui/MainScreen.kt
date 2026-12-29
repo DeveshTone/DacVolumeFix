@@ -780,7 +780,7 @@ fun MainScreen(
                         icon = Icons.Rounded.GraphicEq,
                         iconBg = MaterialTheme.colorScheme.secondary,
                         title = "Playback Drift Guard",
-                        subtitle = "Re-apply quietly if playback start resets volume",
+                        subtitle = "Optional background monitor while DAC is attached",
                         checked = isDriftGuardEnabled,
                         onCheckedChange = onDriftGuardChanged
                     )

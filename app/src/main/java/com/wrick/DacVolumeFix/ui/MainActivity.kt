@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
                     viewModel.onDeviceDetached()
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.cancel(UsbUnlockService.NOTIFICATION_ID)
+                    nm.cancel(UsbUnlockService.RESULT_NOTIFICATION_ID)
                 }
                 ACTION_USB_PERMISSION -> {
                     val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
