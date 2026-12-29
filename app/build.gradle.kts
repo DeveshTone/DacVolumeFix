@@ -18,15 +18,18 @@ android {
     signingConfigs {
         create("release") {
             val ksPath = providers.gradleProperty("KEYSTORE_PATH").orNull
-                ?: System.getenv("KEYSTORE_PATH")
-            if (!ksPath.isNullOrBlank()) {
+                ?: providers.environmentVariable("KEYSTORE_PATH").orNull
+            val ksPass = providers.gradleProperty("KEYSTORE_PASSWORD").orNull
+                ?: providers.environmentVariable("KEYSTORE_PASSWORD").orNull
+            val kAlias = providers.gradleProperty("KEY_ALIAS").orNull
+                ?: providers.environmentVariable("KEY_ALIAS").orNull
+            val kPass = providers.gradleProperty("KEY_PASSWORD").orNull
+                ?: providers.environmentVariable("KEY_PASSWORD").orNull
+            if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !kAlias.isNullOrBlank() && !kPass.isNullOrBlank()) {
                 storeFile = file(ksPath)
-                storePassword = providers.gradleProperty("KEYSTORE_PASSWORD").orNull
-                    ?: System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = providers.gradleProperty("KEY_ALIAS").orNull
-                    ?: System.getenv("KEY_ALIAS")
-                keyPassword = providers.gradleProperty("KEY_PASSWORD").orNull
-                    ?: System.getenv("KEY_PASSWORD")
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
             }
         }
     }
@@ -38,9 +41,15 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            val hasReleaseKeystore = !(providers.gradleProperty("KEYSTORE_PATH").orNull
-                ?: System.getenv("KEYSTORE_PATH")).isNullOrBlank()
-            if (hasReleaseKeystore) {
+            val ksPath = providers.gradleProperty("KEYSTORE_PATH").orNull
+                ?: providers.environmentVariable("KEYSTORE_PATH").orNull
+            val ksPass = providers.gradleProperty("KEYSTORE_PASSWORD").orNull
+                ?: providers.environmentVariable("KEYSTORE_PASSWORD").orNull
+            val kAlias = providers.gradleProperty("KEY_ALIAS").orNull
+                ?: providers.environmentVariable("KEY_ALIAS").orNull
+            val kPass = providers.gradleProperty("KEY_PASSWORD").orNull
+                ?: providers.environmentVariable("KEY_PASSWORD").orNull
+            if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !kAlias.isNullOrBlank() && !kPass.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -96,7 +105,6 @@ composeCompiler {
 dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
-  androidTestImplementation(composeBom)
 
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)

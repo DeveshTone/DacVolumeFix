@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Catch-all: Android delivers USB_DEVICE_ATTACHED for any connected USB device.
-         Filtering for audio interface class is done in UsbTrampolineActivity. -->
-    <usb-device />
+    <!-- Match USB Audio Class devices (Class 1) so non-audio peripherals never wake the app. -->
+    <usb-device class="1" />
 </resources>
