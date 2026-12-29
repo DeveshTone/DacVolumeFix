@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -44,6 +45,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "MainActivity"
         const val ACTION_USB_PERMISSION = "com.wrick.DacVolumeFix.USB_PERMISSION"
+        private const val KEY_SHOW_AUDIO_RATIONALE = "key_show_audio_rationale"
+        private const val REQ_CODE_USB_PERMISSION = 200
     }
 
     private val viewModel: MainViewModel by viewModels()
@@ -76,10 +79,20 @@ class MainActivity : ComponentActivity() {
                     viewModel.refreshDeviceState()
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    viewModel.onDeviceDetached()
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.cancel(UsbUnlockService.NOTIFICATION_ID)
-                    nm.cancel(UsbUnlockService.RESULT_NOTIFICATION_ID)
+                    val detachedDevice: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                    }
+                    if (detachedDevice == null || UsbTrampolineActivity.isAudioDevice(detachedDevice)) {
+                        viewModel.onDeviceDetached(detachedDevice)
+                        if (detachedDevice == null || !UsbUnlockService.isWithinSelfResetCooldown(detachedDevice.vendorId, detachedDevice.productId)) {
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            nm.cancel(UsbUnlockService.NOTIFICATION_ID)
+                            nm.cancel(UsbUnlockService.RESULT_NOTIFICATION_ID)
+                        }
+                    }
                 }
                 ACTION_USB_PERMISSION -> {
                     val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -91,8 +104,9 @@ class MainActivity : ComponentActivity() {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     AppLogger.i(TAG, "USB permission callback for ${device?.productName}: granted=$granted")
                     if (granted && device != null) {
-                        UsbUnlockService.startForDevice(this@MainActivity, device)
-                        viewModel.refreshDeviceState()
+                        viewModel.onPermissionGranted(device)
+                    } else {
+                        viewModel.onPermissionDenied(device)
                     }
                 }
             }
@@ -120,12 +134,12 @@ class MainActivity : ComponentActivity() {
         checkNotificationPermission()
         checkAudioPermission()
 
-        if (!hasAudioPermission && savedInstanceState == null) {
-            showAudioRationaleDialog = true
-        }
+        showAudioRationaleDialog = savedInstanceState?.getBoolean(KEY_SHOW_AUDIO_RATIONALE)
+            ?: !hasAudioPermission
 
         handlePermissionRequestIntent(intent)
         if (intent?.getStringExtra("extra_navigate_to") == "diagnostics") {
+            intent?.removeExtra("extra_navigate_to")
             navigateToDiagnosticsTrigger++
         }
 
@@ -210,8 +224,16 @@ class MainActivity : ComponentActivity() {
                                     viewModel.triggerManualApply { dev -> requestUsbPermission(dev) }
                                 }
                             }
-                            val onOpenDiagnostics = remember { { navController.navigate("diagnostics") } }
-                            val onOpenInfo = remember { { navController.navigate("info") } }
+                            val onOpenDiagnostics = remember {
+                                {
+                                    navController.navigate("diagnostics") { launchSingleTop = true }
+                                }
+                            }
+                            val onOpenInfo = remember {
+                                {
+                                    navController.navigate("info") { launchSingleTop = true }
+                                }
+                            }
 
                             MainScreen(
                                 uiState = uiState,
@@ -257,10 +279,19 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         ) {
-                            val onNavigateBack = remember { { navController.popBackStack(); Unit } }
+                            val onNavigateBack = remember {
+                                {
+                                    if (navController.currentBackStackEntry?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true &&
+                                        navController.previousBackStackEntry != null
+                                    ) {
+                                        navController.popBackStack()
+                                    }
+                                    Unit
+                                }
+                            }
                             InfoScreen(
                                 onNavigateBack = onNavigateBack,
-                                onOpenDiagnostics = { navController.navigate("diagnostics") }
+                                onOpenDiagnostics = { navController.navigate("diagnostics") { launchSingleTop = true } }
                             )
                         }
 
@@ -286,7 +317,13 @@ class MainActivity : ComponentActivity() {
                             }
                         ) {
                             DiagnosticsScreen(
-                                onNavigateBack = { navController.popBackStack() }
+                                onNavigateBack = {
+                                    if (navController.currentBackStackEntry?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true &&
+                                        navController.previousBackStackEntry != null
+                                    ) {
+                                        navController.popBackStack()
+                                    }
+                                }
                             )
                         }
                     }
@@ -305,7 +342,7 @@ class MainActivity : ComponentActivity() {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val permissionIntent = PendingIntent.getBroadcast(this, 0, intent, flags)
+        val permissionIntent = PendingIntent.getBroadcast(applicationContext, REQ_CODE_USB_PERMISSION, intent, flags)
         usbManager.requestPermission(device, permissionIntent)
     }
 
@@ -337,11 +374,17 @@ class MainActivity : ComponentActivity() {
         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_SHOW_AUDIO_RATIONALE, showAudioRationaleDialog)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handlePermissionRequestIntent(intent)
         if (intent.getStringExtra("extra_navigate_to") == "diagnostics") {
+            intent.removeExtra("extra_navigate_to")
             navigateToDiagnosticsTrigger++
         }
     }
@@ -353,9 +396,12 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             intent?.getParcelableExtra<UsbDevice>(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE)
         }
-        if (device != null && !usbManager.hasPermission(device)) {
-            AppLogger.i(TAG, "Prompting USB permission for ${device.productName}")
-            requestUsbPermission(device)
+        if (device != null) {
+            intent?.removeExtra(UsbTrampolineActivity.EXTRA_REQUEST_PERMISSION_DEVICE)
+            if (!usbManager.hasPermission(device)) {
+                AppLogger.i(TAG, "Prompting USB permission for ${device.productName}")
+                requestUsbPermission(device)
+            }
         }
     }
 

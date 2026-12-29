@@ -12,6 +12,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +73,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.wrick.DacVolumeFix.BuildConfig
 import com.wrick.DacVolumeFix.data.DacRepository
 import com.wrick.DacVolumeFix.data.DeviceStatus
@@ -108,18 +111,30 @@ fun DiagnosticsScreen(
     val logs = remember(refreshTrigger) { AppLogger.getLog() }
     var probedDevices by remember { mutableStateOf<List<ProbedUsbDeviceInfo>>(emptyList()) }
 
-    val hasRecordAudio = ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.RECORD_AUDIO
-    ) == PackageManager.PERMISSION_GRANTED
+    var hasRecordAudio by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
 
-    val hasPostNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        true
+    var hasPostNotifications by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasRecordAudio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        hasPostNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        refreshTrigger++
     }
 
     LaunchedEffect(refreshTrigger) {
@@ -333,7 +348,7 @@ fun DiagnosticsScreen(
                                             color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier
                                                 .clickable { showRaw = !showRaw }
-                                                .padding(vertical = 2.dp)
+                                                .padding(vertical = 10.dp)
                                         )
                                         if (showRaw) {
                                             Text(
@@ -378,9 +393,12 @@ fun DiagnosticsScreen(
                                         if (audioDev != null) {
                                             testRunning = true
                                             scope.launch {
-                                                testReport = DacSelfTest.runSelfTest(usbManager, audioDev)
-                                                refreshTrigger++
-                                                testRunning = false
+                                                try {
+                                                    testReport = DacSelfTest.runSelfTest(usbManager, audioDev)
+                                                    refreshTrigger++
+                                                } finally {
+                                                    testRunning = false
+                                                }
                                             }
                                         }
                                     },
@@ -439,6 +457,7 @@ fun DiagnosticsScreen(
                                 text = logs.ifBlank { "No logs recorded yet." },
                                 modifier = Modifier
                                     .padding(10.dp)
+                                    .verticalScroll(rememberScrollState())
                                     .horizontalScroll(rememberScrollState()),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,

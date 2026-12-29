@@ -2,6 +2,7 @@ package com.wrick.DacVolumeFix.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import androidx.lifecycle.AndroidViewModel
@@ -52,11 +53,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isDriftGuardEnabled.value = enabled
         if (!enabled) {
             val app = getApplication<Application>()
-            val stopIntent = android.content.Intent(app, UsbUnlockService::class.java).apply {
-                action = UsbUnlockService.ACTION_STOP_MONITOR
-            }
             try {
-                app.startService(stopIntent)
+                app.stopService(Intent(app, UsbUnlockService::class.java))
             } catch (_: Exception) {}
         }
     }
@@ -162,25 +160,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyLiveVolume(volumeDb: Int = _liveVolumeDb.value, onNeedPermission: (UsbDevice) -> Unit) {
         val dev = currentDevice ?: return
-        commitLiveVolume(volumeDb)
+        val clampedDb = volumeDb.coerceIn(-80, 0)
+        commitLiveVolume(clampedDb)
 
+        val devName = dev.productName?.takeIf { it.isNotBlank() } ?: "USB Audio DAC"
         if (usbManager.hasPermission(dev)) {
-            val volFormatted = "$volumeDb dB"
-            AppLogger.i(TAG, "Starting UsbUnlockService manually for ${dev.productName} with target ${volumeDb}dB")
+            val volFormatted = "$clampedDb dB"
+            AppLogger.i(TAG, "Starting UsbUnlockService manually for $devName with target ${clampedDb}dB")
             _uiState.value = DacUiState.Applying(
-                deviceName = dev.productName ?: "USB Audio DAC",
+                deviceName = devName,
                 targetVolumeFormatted = volFormatted
             )
-            UsbUnlockService.startForDevice(getApplication(), dev, volumeDb)
+            try {
+                UsbUnlockService.startForDevice(getApplication(), dev, clampedDb)
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "Failed to start UsbUnlockService: ${e.message}", e)
+                _uiState.value = DacUiState.UnlockFailed(
+                    deviceName = devName,
+                    reason = "Could not start unlock service: ${e.message ?: "Background restriction"}"
+                )
+            }
         } else {
-            AppLogger.i(TAG, "Requesting USB permission for ${dev.productName}")
+            AppLogger.i(TAG, "Requesting USB permission for $devName")
             onNeedPermission(dev)
         }
     }
 
-    fun onDeviceDetached() {
-        currentDevice?.let { dev ->
-            repository.resetDeviceStatus(dev.vendorId, dev.productId)
+    fun onPermissionGranted(device: UsbDevice) {
+        val devName = device.productName?.takeIf { it.isNotBlank() } ?: "USB Audio DAC"
+        val targetDb = repository.getTargetVolume(device.vendorId, device.productId)
+        _uiState.value = DacUiState.Applying(
+            deviceName = devName,
+            targetVolumeFormatted = "$targetDb dB"
+        )
+        try {
+            UsbUnlockService.startForDevice(getApplication(), device, targetDb)
+        } catch (e: Exception) {
+            AppLogger.e(TAG, "Failed to start UsbUnlockService after permission grant: ${e.message}", e)
+            refreshDeviceState()
+        }
+    }
+
+    fun onPermissionDenied(device: UsbDevice?) {
+        device?.let {
+            repository.setDeviceStatus(it.vendorId, it.productId, DeviceStatus.NoPermission)
+        }
+        refreshDeviceState()
+    }
+
+    fun onDeviceDetached(detachedDevice: UsbDevice? = null) {
+        val dev = detachedDevice ?: currentDevice
+        val matchesCurrent = dev == null ||
+            currentDevice == null ||
+            dev.deviceId == currentDevice?.deviceId ||
+            (dev.vendorId == currentDevice?.vendorId && dev.productId == currentDevice?.productId)
+
+        if (!matchesCurrent) return
+        if (dev != null && UsbUnlockService.isWithinSelfResetCooldown(dev.vendorId, dev.productId)) {
+            return
+        }
+        dev?.let {
+            repository.resetDeviceStatus(it.vendorId, it.productId)
         }
         refreshDeviceState()
     }

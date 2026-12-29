@@ -1,6 +1,7 @@
 package com.wrick.DacVolumeFix.ui
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -149,9 +150,13 @@ fun InfoScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     HigInsetGroup {
                         AboutLinkRow("Source Code on GitHub") {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, "https://github.com/DeveshTone/DacVolumeFix".toUri())
-                            )
+                            try {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, "https://github.com/DeveshTone/DacVolumeFix".toUri())
+                                )
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "No browser app found", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         HorizontalDivider(modifier = Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         AboutLinkRow("Open Source Licenses") { showLicensesDialog = true }
