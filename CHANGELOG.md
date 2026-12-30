@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.2] - 2026-12-30
+
+### Stability, Android 14–17 & Background Lifecycle
+- **No Persistent Background Service or Stuck Notification:** `UsbUnlockService` now stops immediately after unlocking (unless the user opts into **Playback Drift Guard**, which is off by default), and result notifications are swipeable and auto-dismiss after 5 seconds.
+- **No More Non-Audio Wakeups or Freezes:** Narrowed `device_filter.xml` to USB Audio Class (`class="1"`), removed blocking `openDevice()` USB I/O from `UsbTrampolineActivity`, `DacTileService`, and `ApplyReceiver` (moved to `Dispatchers.IO`), and added `try/catch` + `singleTop` launch handling.
+- **Eliminated `USBDEVFS_RESET` Re-Enumeration Loops:** Added a 6-second self-reset cooldown across `UsbUnlockService`, `UsbTrampolineActivity`, and `MainActivity`, plus proper detach cleanup when the app is closed.
+- **FGS Crash Fix:** Guaranteed `startForeground()` before `stopSelf()` and switched `setDriftGuard(false)` to `stopService()`.
+
+### USB Core, Diagnostics & UI Polish
+- **UAC1/UAC2/UAC3 Correctness:** Required writable UAC2 volume bits (`0x0C`), added UAC2 `RANGE` (`0x02`) resolution support, skipped UAC3 (`0x30`) in legacy parsing, honored `fu.interfaceNumber`, and filtered `findAudioDevice()` to AudioControl (`subclass == 0x01`).
+- **Diagnostics & Accessibility:** Added vertical log scrolling, `try/finally` around self-test, lock-free `AppLogger` crash handling + `logs/` backup exclusion, `try/catch` on external browser links, and merged `Role.Switch` TalkBack semantics.
+
+---
+
 ## [1.0.1] - 2026-12-28
 
 ### Native Driver Re-bind & Stereo Balance

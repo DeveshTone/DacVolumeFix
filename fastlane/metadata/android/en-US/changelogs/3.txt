@@ -1,0 +1,5 @@
+- Stopped background service immediately after unlock (Playback Drift Guard is now opt-in) and auto-dismissed result notifications after 5 seconds
+- Narrowed USB filter to Audio Class (class="1") and moved USB probing off the main thread to prevent freezes/ANRs on Samsung One UI and Android 14-17
+- Added 6-second self-reset cooldown to prevent USBDEVFS_RESET re-enumeration loops
+- Fixed UAC2 writable volume bitmask (0x0C), UAC2 RANGE resolution, and multi-interface targeting
+- Added vertical log scrolling in Diagnostics, lock-free crash logging, and TalkBack accessibility fixes

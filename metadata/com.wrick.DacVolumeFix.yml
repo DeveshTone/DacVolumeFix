@@ -14,9 +14,9 @@ Binaries: https://github.com/DeveshTone/DacVolumeFix/releases/download/v%v/DacVo
 AllowedAPKSigningKeys: 5860ebc4dafdfb6594f0c64f00e1c1ea7ac9f84152411c7b336691bf314a3ba3
 
 Builds:
-  - versionName: 1.0.1
-    versionCode: 2
-    commit: v1.0.1
+  - versionName: 1.0.2
+    versionCode: 3
+    commit: v1.0.2
     subdir: app
     ndk: 26.3.11579264
     gradle:
@@ -24,5 +24,5 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 1.0.1
-CurrentVersionCode: 2
+CurrentVersion: 1.0.2
+CurrentVersionCode: 3
